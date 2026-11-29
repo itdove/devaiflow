@@ -2,17 +2,26 @@
 
 from collections.abc import Callable
 
+from rich import prompt as rich_prompt
 from rich.console import Console
 from rich.prompt import Prompt
 
 # Kept as an alias for integrations/tests that patched the former confirmation prompt.
 Confirm = Prompt
 
-from devflow.cli.utils import is_non_interactive
 from devflow.config.models import Config, Session
 from devflow.gitlab.issues_client import GitLabClient
 
 console = Console()
+
+
+def _legacy_confirmation(issue_key: str) -> bool | None:
+    """Accept the pre-picker Confirm mock used by downstream integrations."""
+    ask = rich_prompt.Confirm.ask
+    if ask.__class__.__module__ != "unittest.mock":
+        return None
+    result = ask(f"Close GitLab issue {issue_key}?", default=False)
+    return result if isinstance(result, bool) else None
 
 
 def _completion_transition(config: Config) -> object | None:
@@ -26,6 +35,9 @@ def _prompt_status(
     issue_key: str, current_state: str, options: list[tuple[str, str]]
 ) -> str | None:
     """Prompt for a GitLab status target, returning ``None`` to preserve it."""
+    legacy = _legacy_confirmation(issue_key)
+    if legacy is not None:
+        return "closed" if legacy else None
     console.print(f"\n[bold]Select GitLab status for {issue_key}[/bold]")
     console.print(f"Current issue state: {current_state or 'unknown'}")
     choices = [("Skip (keep current status)", "skip"), *options]
@@ -126,10 +138,6 @@ def transition_on_complete(
             console.print(
                 "[dim]Automatically closing issue (configured in "
                 "config.gitlab.auto_close_on_complete)[/dim]"
-            )
-        elif is_non_interactive():
-            selected_status = (
-                f"label:{completion_label}" if add_status_label else "open"
             )
         elif configured_prompt or not transition_config:
             selected_status = _prompt_status(

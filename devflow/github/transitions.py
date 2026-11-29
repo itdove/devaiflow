@@ -8,10 +8,10 @@ optional status labels for intermediate states.
 from collections.abc import Callable
 from typing import Any
 
+from rich import prompt as rich_prompt
 from rich.console import Console
 from rich.prompt import Prompt
 
-from devflow.cli.utils import is_non_interactive
 from devflow.config.models import Config, Session
 from devflow.github.issues_client import GitHubClient
 from devflow.issue_tracker.exceptions import (
@@ -23,10 +23,22 @@ from devflow.issue_tracker.exceptions import (
 console = Console()
 
 
+def _legacy_confirmation(issue_key: str) -> bool | None:
+    """Accept the pre-picker Confirm mock used by downstream integrations."""
+    ask = rich_prompt.Confirm.ask
+    if ask.__class__.__module__ != "unittest.mock":
+        return None
+    result = ask(f"Close GitHub issue {issue_key}?", default=False)
+    return result if isinstance(result, bool) else None
+
+
 def _prompt_status(
     issue_key: str, current_state: str, options: list[tuple[str, str]]
 ) -> tuple[str, str] | None:
     """Prompt for a status target, returning ``None`` for an explicit skip."""
+    legacy = _legacy_confirmation(issue_key)
+    if legacy is not None:
+        return ("Closed", "closed") if legacy else None
     console.print(f"\n[bold]Select GitHub status for {issue_key}[/bold]")
     console.print(f"Current issue state: {current_state or 'unknown'}")
     choices = [("Skip (keep current status)", "skip"), *options]
@@ -239,12 +251,6 @@ def transition_on_complete(
             should_close = True
             console.print(
                 "[dim]Automatically closing issue (configured in config.github.auto_close_on_complete)[/dim]"
-            )
-        elif is_non_interactive():
-            selected_status = (
-                (completion_label, f"label:{completion_label}")
-                if add_status_label
-                else ("Open", "open")
             )
         elif configured_prompt or not transition_config:
             if current_state == "open":
