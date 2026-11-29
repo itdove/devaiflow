@@ -271,6 +271,42 @@ def test_inspect_reports_unavailable_remote(cache, remote, monkeypatch):
     assert entries[0].reason_code == "remote_unavailable"
 
 
+def test_clean_clone_with_stale_tracking_ref_remains_eligible(cache, remote, tmp_path):
+    store, _ = cache
+    repo = managed(store, remote)
+    source = tmp_path / "source"
+    git(remote, "clone", str(remote), str(source))
+    (source / "README.md").write_text("Remote update\n")
+    git(source, "add", "README.md")
+    git(
+        source,
+        "-c",
+        "user.name=Test User",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "Remote update",
+    )
+    git(source, "push", "origin", "main")
+    idle(repo)
+
+    entries = store.inspect()
+
+    assert entries[0].eligible
+
+
+def test_stale_remote_tracking_ref_does_not_pin_clean_clone(cache, remote):
+    store, _ = cache
+    repo = managed(store, remote)
+    git(repo, "update-ref", "refs/remotes/origin/old-pr", git(repo, "rev-parse", "HEAD"))
+    idle(repo)
+
+    entries = store.inspect()
+
+    assert entries[0].eligible
+
+
 def test_size_lru_and_equal_time_name_tiebreak(cache, remote, monkeypatch):
     store, _ = cache
     store.policy = CloneRetentionConfig(max_idle_days=0, max_size_mb=1)
