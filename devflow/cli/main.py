@@ -768,7 +768,12 @@ def maintenance_cleanup_conversation_cmd(ctx: click.Context, identifier: str, ol
 )
 @click.option("--all", "all_entries", is_flag=True, help="Select all eligible entries")
 @click.option("--dry-run", is_flag=True, help="Preview selected entries without removing them")
-@click.option("--force", is_flag=True, help="Skip destructive confirmation")
+@click.option("--force", is_flag=True, help="Skip normal confirmation, not ignored-data approval")
+@click.option(
+    "--include-ignored",
+    is_flag=True,
+    help="Review ignored-data entries; deletion requires separate interactive approval even with --force.",
+)
 @json_option
 def maintenance_cleanup_clones_cmd(
     ctx: click.Context,
@@ -776,6 +781,7 @@ def maintenance_cleanup_clones_cmd(
     all_entries: bool,
     dry_run: bool,
     force: bool,
+    include_ignored: bool,
 ) -> None:
     """Review and explicitly remove retained managed session clones."""
     from devflow.cli.commands.cleanup_clones_command import cleanup_clones
@@ -785,6 +791,7 @@ def maintenance_cleanup_clones_cmd(
         all_entries=all_entries,
         dry_run=dry_run,
         force=force,
+        include_ignored=include_ignored,
         output_json_mode=ctx.obj.get("output_json", False),
     )
 

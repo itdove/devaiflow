@@ -1370,19 +1370,50 @@ and unreproducible entries remain in place and are reported with a reason and
 stable `reason_code`. Repository diagnostics distinguish categories such as
 `repository_missing_or_incomplete`, `dirty_worktree`,
 `untracked_files_present`, `ignored_files_present`, `local_git_metadata`,
-`local_git_configuration`, `remote_mismatch`, `remote_unavailable`, and
+`local_git_configuration`, `metadata_baseline_missing`, `remote_mismatch`, `remote_unavailable`,
 `remote_branch_missing`, `local_refs_not_reproducible`, `local_git_objects`, and
-`unreproducible_repository_data`. A clean branch that only lags its recorded
-remote-tracking ref remains eligible when the live remote has advanced; local
-branches that are ahead or diverged remain protected. These are diagnostic classifications only;
-stale remote-tracking refs for deleted remote branches are ignored when they
-are not also represented by a local branch or tag.
+`unreproducible_repository_data`. Standalone clones require current remote
+recovery proof: stale tracking refs alone cannot prove that deleted or rewritten
+remote history remains recoverable. A branch behind origin is safe only when
+Git can verify ancestry to the current advertised tip; otherwise it stays
+protected until fresh remote history is available for verification.
 Linked worktrees use a `.git` pointer file and are checked using their own
 working tree and current branch; shared repository objects outside the
-removable worktree do not make the worktree ineligible.
-every protected category remains non-removable until it is explicitly verified.
+removable worktree do not make the worktree ineligible. Cleanup verifies their
+source registration and backlink, refuses locked worktrees, and uses Git's
+worktree removal so source registrations do not become stale. Marker-only
+roots are removable only after the same ownership, lease and process checks.
+Every protected category remains non-removable until it is explicitly verified.
 If no entries are eligible, cleanup reports that all retained entries are
 protected instead of prompting for a selection.
+
+Committed and pushed worktrees can still contain **ignored files** such as
+`.venv/`, `__pycache__/`, `.pytest_cache/`, `.env` or local configuration. Git
+commits do not include these files. Automatic retention and ordinary cleanup
+preserve them, because an ignored path is not necessarily disposable.
+
+From a regular terminal, preview entries blocked only by ignored data:
+
+```bash
+daf maintenance cleanup-clones --include-ignored --all --dry-run
+daf maintenance cleanup-clones --include-ignored --json
+```
+
+Then run `daf maintenance cleanup-clones --include-ignored` and select the
+entries you want to remove. The CLI labels these `review_required`, shows an
+ignored-path count and sample, and asks a separate, default-No confirmation
+for each selected root before deleting **all ignored paths and their contents**.
+JSON preview includes the complete ignored-path list. `--force` skips only the
+normal deletion prompt; it never approves ignored-data removal. JSON and
+non-interactive invocations cannot grant that extra approval.
+
+This opt-in path does not delete ignored files separately or treat them as
+automatically eligible. It revalidates the reviewed file inventory and metadata,
+ownership, processes, Git/worktree identity and non-ignored changes before
+removing the selected root. Changed or newly added ignored data requires a new
+review. It cannot override active agents, worktree locks, untracked work,
+unpushed branches, unknown ownership, or other reproducibility failures. Repeating
+`daf complete` does not resolve these conditions and is not necessary for cleanup.
 See [session management](../guides/session-management.md#temporary-clones-and-safe-recovery)
 for reopen behavior and explicit cleanup compatibility.
 

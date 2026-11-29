@@ -67,6 +67,8 @@ class CloneCacheEntry:
     reason: str
     repositories: tuple[str, ...] = ()
     reason_code: str = "ready"
+    ignored_paths: tuple[str, ...] = ()
+    ignored_fingerprint: str | None = None
 
     @property
     def eligible(self) -> bool:
@@ -107,7 +109,7 @@ def _git(repo: Path, *args: str) -> str:
         timeout=10,
         env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"},
     )
-    return result.stdout.strip()
+    return result.stdout if "-z" in args else result.stdout.strip()
 
 
 def _local_files(repo: Path) -> dict[str, str]:
@@ -124,6 +126,56 @@ def _local_files(repo: Path) -> dict[str, str]:
                     path.read_bytes()
                 ).hexdigest()
     return result
+
+
+def _linked_worktree_common_dir(repo: Path) -> Path:
+    """Validate a linked worktree whose shared repository survives root removal."""
+    pointer = repo / ".git"
+    if pointer.is_symlink() or not pointer.is_file():
+        raise ValueError("worktree Git pointer is missing or symlinked")
+    git_dir = Path(_git(repo, "rev-parse", "--absolute-git-dir"))
+    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    root = repo.parent
+    if (
+        git_dir == common
+        or git_dir.parent != common / "worktrees"
+        or git_dir != git_dir.resolve()
+        or common != common.resolve()
+        or common == root
+        or root in common.parents
+        or not common.is_dir()
+    ):
+        raise ValueError("Git pointer is not a linked worktree with an external source")
+    if (git_dir / "gitdir").is_symlink() or Path(
+        (git_dir / "gitdir").read_text().strip()
+    ) != pointer:
+        raise ValueError("worktree Git backpointer does not match its path")
+    if (git_dir / "locked").exists():
+        raise ValueError("Git worktree is locked; release its owner before cleanup")
+    allowed = {
+        "HEAD",
+        "ORIG_HEAD",
+        "FETCH_HEAD",
+        "COMMIT_EDITMSG",
+        "index",
+        "logs",
+        "gitdir",
+        "commondir",
+        "refs",
+    }
+    for path in git_dir.iterdir():
+        if path.name not in allowed or path.is_symlink():
+            raise ValueError(
+                f"worktree has additional Git metadata or an operation in progress: {path.name}"
+            )
+    if any(
+        path.is_file() or path.is_symlink() for path in (git_dir / "refs").rglob("*")
+    ):
+        raise ValueError("worktree has private Git refs")
+    listing = _git(common, "worktree", "list", "--porcelain", "-z")
+    if f"worktree {repo}\0" not in listing + "\0":
+        raise ValueError("worktree is not registered with its external source")
+    return common
 
 
 def _worktree_branch_reason(
@@ -147,7 +199,10 @@ def _worktree_branch_reason(
             f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}",
         )
     except subprocess.SubprocessError:
-        return "local_refs_not_reproducible", "worktree branch has no recoverable remote ref"
+        return (
+            "local_refs_not_reproducible",
+            "worktree branch has no recoverable remote ref",
+        )
     if advertised and ref not in advertised and tracking == oid:
         return None
     if ref in advertised:
@@ -156,33 +211,24 @@ def _worktree_branch_reason(
             return None
         except subprocess.SubprocessError:
             pass
-    return "local_refs_not_reproducible", "worktree branch is ahead of or diverged from origin"
+    return (
+        "local_refs_not_reproducible",
+        "worktree branch is ahead of or diverged from origin",
+    )
 
 
-def _reproducible_worktree(repo: Path, baseline: _Repository) -> bool:
+def _reproducible_worktree(
+    repo: Path, baseline: _Repository, *, include_ignored: bool = False
+) -> bool:
     """Check only data whose removal affects a linked worktree."""
-    if _git(repo, "rev-parse", "--show-toplevel") != str(repo):
-        return False
-    if _git(repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"):
-        return False
-    remote = _git(repo, "config", "--get", "remote.origin.url")
-    if not remote or remote != baseline.remote_url:
-        return False
-    if (
-        _git(repo, "config", "--get", "remote.origin.fetch")
-        != "+refs/heads/*:refs/remotes/origin/*"
-    ):
-        return False
-    advertised = {
-        ref: oid
-        for oid, ref in (
-            line.split() for line in _git(repo, "ls-remote", "--refs", "origin").splitlines()
-        )
-    }
-    return _worktree_branch_reason(repo, advertised) is None
+    return (
+        _reproducibility_reason(repo, baseline, include_ignored=include_ignored) is None
+    )
 
 
-def _reproducible(repo: Path, baseline: _Repository) -> bool:
+def _reproducible(
+    repo: Path, baseline: _Repository, *, include_ignored: bool = False
+) -> bool:
     """Prove all work and Git objects can be recovered from the recorded origin.
 
     Remote-tracking refs alone are not proof: confirm current advertised refs.
@@ -190,8 +236,10 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
     local tags/config/hooks, worktrees, submodules and unknown metadata pin entries.
     """
     git_dir = repo / ".git"
+    if git_dir.is_symlink():
+        return False
     if git_dir.is_file():
-        return _reproducible_worktree(repo, baseline)
+        return _reproducible_worktree(repo, baseline, include_ignored=include_ignored)
     if git_dir.is_symlink() or not git_dir.is_dir():
         return False
     allowed = {
@@ -226,7 +274,7 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
             path.relative_to(git_dir / "objects").as_posix()
         ):
             return False  # Git fsck can ignore arbitrary non-object files here.
-    if _local_files(repo) != baseline.local_files:
+    if baseline.local_files is None or _local_files(repo) != baseline.local_files:
         return False
     # A custom init template may have installed local-only metadata on day one.
     # A clone-time fingerprint does not make active hooks or excludes reproducible.
@@ -254,7 +302,11 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
     if _git(repo, "rev-parse", "--show-toplevel") != str(repo):
         return False
     if _git(
-        repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"
+        repo,
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        *(() if include_ignored else ("--ignored=matching",)),
     ):
         return False
     # Additional local configuration is not recreated by git clone.
@@ -324,34 +376,9 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
             if advertised.get(ref) != oid:
                 if not ref.startswith("refs/heads/"):
                     return False
-                if ref not in advertised:
-                    if not advertised:
-                        return False
-                    try:
-                        tracking = _git(
-                            repo,
-                            "show-ref",
-                            "--verify",
-                            "--hash",
-                            f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}",
-                        )
-                    except subprocess.SubprocessError:
-                        return False
-                    if tracking != oid:
-                        return False
-                    tracked_branch = True
                 try:
-                    tracking = _git(
-                        repo,
-                        "show-ref",
-                        "--verify",
-                        "--hash",
-                        f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}",
-                    )
-                    if tracking != oid:
-                        _git(repo, "merge-base", "--is-ancestor", oid, advertised[ref])
-                    else:
-                        tracked_branch = True
+                    _git(repo, "merge-base", "--is-ancestor", oid, advertised[ref])
+                    tracked_branch = True
                 except (KeyError, subprocess.SubprocessError):
                     return False
         elif not ref.startswith("refs/remotes/origin/"):
@@ -383,15 +410,28 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
 
 
 def _reproducibility_reason(
-    repo: Path, baseline: _Repository
+    repo: Path, baseline: _Repository, *, include_ignored: bool = False
 ) -> tuple[str, str] | None:
     """Return a stable category and actionable message for a failed check."""
     git_dir = repo / ".git"
+    if git_dir.is_symlink():
+        return "repository_missing_or_incomplete", "Git metadata pointer is symlinked"
     if git_dir.is_file():
+        try:
+            _linked_worktree_common_dir(repo)
+        except ValueError as error:
+            return "worktree_verification_failed", str(error)
         if _git(repo, "rev-parse", "--show-toplevel") != str(repo):
-            return "repository_path_mismatch", "worktree path does not match its Git root"
+            return (
+                "repository_path_mismatch",
+                "worktree path does not match its Git root",
+            )
         status = _git(
-            repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"
+            repo,
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            *(() if include_ignored else ("--ignored=matching",)),
         )
         if status:
             lines = status.splitlines()
@@ -402,16 +442,23 @@ def _reproducibility_reason(
             return "dirty_worktree", "tracked working-tree changes are present"
         remote = _git(repo, "config", "--get", "remote.origin.url")
         if not remote or remote != baseline.remote_url:
-            return "remote_mismatch", "worktree remote does not match the recorded origin"
+            return (
+                "remote_mismatch",
+                "worktree remote does not match the recorded origin",
+            )
         if (
             _git(repo, "config", "--get", "remote.origin.fetch")
             != "+refs/heads/*:refs/remotes/origin/*"
         ):
-            return "remote_fetch_configuration", "worktree origin fetch configuration has changed"
+            return (
+                "remote_fetch_configuration",
+                "worktree origin fetch configuration has changed",
+            )
         advertised = {
             ref: oid
             for oid, ref in (
-                line.split() for line in _git(repo, "ls-remote", "--refs", "origin").splitlines()
+                line.split()
+                for line in _git(repo, "ls-remote", "--refs", "origin").splitlines()
             )
         }
         return _worktree_branch_reason(repo, advertised)
@@ -419,6 +466,11 @@ def _reproducibility_reason(
         return (
             "repository_missing_or_incomplete",
             "repository directory is missing or incomplete",
+        )
+    if baseline.local_files is None:
+        return (
+            "metadata_baseline_missing",
+            "legacy repository metadata baseline is missing",
         )
     allowed = {
         "HEAD",
@@ -449,7 +501,9 @@ def _reproducibility_reason(
     )
     if any(
         path.is_file()
-        and not object_layout.fullmatch(path.relative_to(git_dir / "objects").as_posix())
+        and not object_layout.fullmatch(
+            path.relative_to(git_dir / "objects").as_posix()
+        )
         for path in (git_dir / "objects").rglob("*")
     ):
         return "git_metadata_changed", "unexpected Git object data is present"
@@ -465,7 +519,8 @@ def _reproducibility_reason(
     ):
         return "local_git_metadata", "local Git excludes are present"
     if any(
-        path.is_file() and path.name != "exclude" for path in (git_dir / "info").rglob("*")
+        path.is_file() and path.name != "exclude"
+        for path in (git_dir / "info").rglob("*")
     ):
         return "local_git_metadata", "additional Git info metadata is present"
     description = git_dir / "description"
@@ -474,9 +529,16 @@ def _reproducibility_reason(
     ):
         return "local_git_metadata", "the Git repository description has changed"
     if _git(repo, "rev-parse", "--show-toplevel") != str(repo):
-        return "repository_path_mismatch", "repository path does not match its clone path"
+        return (
+            "repository_path_mismatch",
+            "repository path does not match its clone path",
+        )
     status = _git(
-        repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"
+        repo,
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        *(() if include_ignored else ("--ignored=matching",)),
     )
     if status:
         lines = status.splitlines()
@@ -519,7 +581,8 @@ def _reproducibility_reason(
         advertised = {
             ref: oid
             for oid, ref in (
-                line.split() for line in _git(repo, "ls-remote", "--refs", "origin").splitlines()
+                line.split()
+                for line in _git(repo, "ls-remote", "--refs", "origin").splitlines()
             )
         }
     except subprocess.SubprocessError:
@@ -527,61 +590,50 @@ def _reproducibility_reason(
     remote_ids = set(advertised.values())
     recoverable = set()
     allowed_logs = {"HEAD"}
-    for line in _git(repo, "for-each-ref", "--format=%(refname) %(objectname)").splitlines():
+    for line in _git(
+        repo, "for-each-ref", "--format=%(refname) %(objectname)"
+    ).splitlines():
         ref, oid = line.split()
         allowed_logs.add(ref)
         tracked_branch = False
         if ref.startswith(("refs/heads/", "refs/tags/")):
             if advertised.get(ref) != oid:
                 if not ref.startswith("refs/heads/"):
-                    return "local_refs_not_reproducible", "local tags differ from origin"
-                if ref not in advertised:
-                    if not advertised:
-                        return "remote_unavailable_or_empty", "origin has no advertised refs"
-                    try:
-                        tracking = _git(
-                            repo,
-                            "show-ref",
-                            "--verify",
-                            "--hash",
-                            f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}",
-                        )
-                    except subprocess.SubprocessError:
-                        return "remote_branch_missing", "local branch is missing from origin"
-                    if tracking != oid:
-                        return (
-                            "local_refs_not_reproducible",
-                            "local branch is ahead of its deleted remote branch",
-                        )
-                    tracked_branch = True
-                try:
-                    tracking = _git(
-                        repo,
-                        "show-ref",
-                        "--verify",
-                        "--hash",
-                        f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}",
+                    return (
+                        "local_refs_not_reproducible",
+                        "local tags differ from origin",
                     )
-                    if tracking != oid:
-                        _git(repo, "merge-base", "--is-ancestor", oid, advertised[ref])
-                    else:
-                        tracked_branch = True
+                if ref not in advertised:
+                    return (
+                        "remote_branch_missing",
+                        "local branch is missing from origin",
+                    )
+                try:
+                    _git(repo, "merge-base", "--is-ancestor", oid, advertised[ref])
+                    tracked_branch = True
                 except (KeyError, subprocess.SubprocessError):
                     return (
                         "local_refs_not_reproducible",
-                        "local branch is ahead of or diverged from origin",
+                        "local branch ancestry to the current origin could not be verified",
                     )
         elif not ref.startswith("refs/remotes/origin/"):
-            return "local_refs_not_reproducible", "local Git refs are not recoverable from origin"
+            return (
+                "local_refs_not_reproducible",
+                "local Git refs are not recoverable from origin",
+            )
         if oid in remote_ids or tracked_branch:
             recoverable.add(oid)
     if any(
-        path.is_file() and path.relative_to(git_dir / "logs").as_posix() not in allowed_logs
+        path.is_file()
+        and path.relative_to(git_dir / "logs").as_posix() not in allowed_logs
         for path in (git_dir / "logs").rglob("*")
     ):
         return "local_refs_not_reproducible", "local reflog data is not reproducible"
     if not recoverable:
-        return "remote_unavailable_or_empty", "origin has no recoverable repository refs"
+        return (
+            "remote_unavailable_or_empty",
+            "origin has no recoverable repository refs",
+        )
     if _git(
         repo,
         "rev-list",
@@ -596,12 +648,57 @@ def _reproducibility_reason(
         return "local_git_objects", "local-only Git objects are present"
     if _git(repo, "fsck", "--full", "--unreachable", "--no-progress"):
         return "local_git_objects", "unreachable Git objects are present"
-    if not _reproducible(repo, baseline):
+    if not _reproducible(repo, baseline, include_ignored=include_ignored):
         return (
             "unreproducible_repository_data",
             "local or unreproducible repository data is present",
         )
     return None
+
+
+def _ignored_snapshot(
+    root: Path, repositories: tuple[str, ...]
+) -> tuple[tuple[str, ...], str]:
+    """Fingerprint ignored files without reading their contents or following links."""
+    paths = []
+    digest = hashlib.sha256()
+    for name in repositories:
+        repo = root / name
+        for value in _git(
+            repo, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"
+        ).split("\0"):
+            if not value:
+                continue
+            relative = Path(value)
+            if relative.is_absolute() or ".." in relative.parts:
+                raise ValueError("Invalid ignored file path")
+            path = repo / relative
+            if any(
+                parent.is_symlink()
+                for parent in path.parents
+                if parent != root and root in parent.parents
+            ):
+                raise ValueError("Symlink in ignored file parent")
+            label = f"{name}/{value}"
+            paths.append(label)
+            contents = [path]
+            if path.is_dir() and not path.is_symlink():
+                contents.extend(sorted(path.rglob("*")))
+            for item in contents:
+                stat = item.lstat()
+                digest.update(
+                    repr(
+                        (
+                            str(item.relative_to(root)),
+                            stat.st_mode,
+                            stat.st_size,
+                            stat.st_mtime_ns,
+                            stat.st_ctime_ns,
+                            stat.st_ino,
+                        )
+                    ).encode()
+                )
+    return tuple(paths), digest.hexdigest()
 
 
 def _size(path: Path) -> int:
@@ -754,14 +851,14 @@ class CloneCache:
                 previous = entry.repositories.get(
                     path.name, _Repository(remote_url=remote_url)
                 )
-                if (path / ".git").is_dir():
+                if not (path / ".git").is_symlink() and (path / ".git").exists():
                     try:
                         previous.remote_url = _git(
                             path, "config", "--get", "remote.origin.url"
                         )
                         previous.branch = None
                         previous.branch = _git(path, "symbolic-ref", "--short", "HEAD")
-                        if created:
+                        if created and (path / ".git").is_dir():
                             previous.local_files = _local_files(path)
                     except (OSError, subprocess.SubprocessError):
                         pass  # Unknown Git state cannot become an eviction candidate.
@@ -809,7 +906,7 @@ class CloneCache:
         repo = entry.repositories.get(path.name, _Repository())
         return repo.remote_url, repo.branch, entry.evicted_at is not None
 
-    def inspect(self) -> list[CloneCacheEntry]:
+    def inspect(self, *, include_ignored: bool = False) -> list[CloneCacheEntry]:
         """List managed and unmanaged roots with conservative protection reasons.
 
         Inspection never changes cache state. A root is eligible only when the
@@ -851,15 +948,42 @@ class CloneCache:
                 continue
             repositories = tuple(sorted(entry.repositories))
             reason = self._protection_reason(root, entry)
+            ignored_paths: tuple[str, ...] = ()
+            ignored_fingerprint = None
+            if include_ignored and reason == "ignored files are present":
+                try:
+                    remaining = self._protection_reason(
+                        root, entry, include_ignored=True
+                    )
+                    if remaining is None:
+                        ignored_paths, ignored_fingerprint = _ignored_snapshot(
+                            root, repositories
+                        )
+                    else:
+                        reason = remaining
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    reason = "contents could not be safely verified"
             entries.append(
                 CloneCacheEntry(
                     root,
                     entry.last_used,
                     size,
-                    "eligible" if reason is None else "protected",
+                    (
+                        "review_required"
+                        if ignored_paths
+                        else "eligible" if reason is None else "protected"
+                    ),
                     "ready for explicit removal" if reason is None else reason,
                     repositories,
-                    self._protection_reason_code(root, entry, reason),
+                    (
+                        "ignored_files_present"
+                        if ignored_paths
+                        else self._protection_reason_code(
+                            root, entry, reason, include_ignored=include_ignored
+                        )
+                    ),
+                    ignored_paths,
+                    ignored_fingerprint,
                 )
             )
         return sorted(
@@ -871,7 +995,9 @@ class CloneCache:
             ),
         )
 
-    def _protection_reason(self, root: Path, entry: _Entry) -> str | None:
+    def _protection_reason(
+        self, root: Path, entry: _Entry, *, include_ignored: bool = False
+    ) -> str | None:
         """Return the first conservative reason a root cannot be removed."""
         if entry.restore_pending:
             return "recovery is incomplete"
@@ -887,6 +1013,7 @@ class CloneCache:
                 return "ownership marker is missing or changed"
             actual = {child.name for child in root.iterdir()}
             expected = {MARKER, *entry.repositories}
+            assert_temp_directory_unused(str(root))
             missing = expected - actual
             if missing:
                 if actual == {MARKER}:
@@ -894,12 +1021,13 @@ class CloneCache:
                 return "repository directory is missing or incomplete"
             if actual - expected:
                 return "unexpected files are present"
-            assert_temp_directory_unused(str(root))
             for name, repository in entry.repositories.items():
                 project = root / name
                 if project.is_symlink():
                     return "repository directory is missing or incomplete"
-                detail = _reproducibility_reason(project, repository)
+                detail = _reproducibility_reason(
+                    project, repository, include_ignored=include_ignored
+                )
                 if detail is not None:
                     return detail[1]
         except TemporaryDirectoryInUseError as error:
@@ -909,7 +1037,12 @@ class CloneCache:
         return None
 
     def _protection_reason_code(
-        self, root: Path, entry: _Entry, reason: str | None
+        self,
+        root: Path,
+        entry: _Entry,
+        reason: str | None,
+        *,
+        include_ignored: bool = False,
     ) -> str:
         """Return a stable diagnostic category matching the displayed reason."""
         if reason is None:
@@ -924,19 +1057,40 @@ class CloneCache:
         }
         if reason in direct:
             return direct[reason]
-        for name, repository in entry.repositories.items():
-            detail = _reproducibility_reason(root / name, repository)
-            if detail is not None:
-                return detail[0]
+        if reason.startswith("Temporary directory "):
+            return "directory_in_use"
+        try:
+            for name, repository in entry.repositories.items():
+                detail = _reproducibility_reason(
+                    root / name, repository, include_ignored=include_ignored
+                )
+                if detail is not None and detail[1] == reason:
+                    return detail[0]
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
         return "verification_failed"
 
-    def remove(self, root: Path) -> tuple[bool, str | None]:
+    def remove(
+        self, root: Path, *, approved_ignored: CloneCacheEntry | None = None
+    ) -> tuple[bool, str | None]:
         """Remove one explicitly selected root using eviction safeguards."""
         root = Path(os.path.abspath(root.expanduser()))
         if self._root(root) != root:
             return False, "path is outside managed clone storage"
+        if approved_ignored is not None and (
+            approved_ignored.root != root
+            or approved_ignored.status != "review_required"
+            or not approved_ignored.ignored_paths
+            or approved_ignored.ignored_fingerprint is None
+        ):
+            return False, "ignored-data approval does not match the selected entry"
         try:
-            if self._evict(root, now=time.time(), size_pressure=True):
+            if self._evict(
+                root,
+                now=time.time(),
+                size_pressure=True,
+                approved_ignored=approved_ignored,
+            ):
                 return True, None
         except (
             OSError,
@@ -952,7 +1106,14 @@ class CloneCache:
             else "entry disappeared or could not be verified"
         )
 
-    def _evict(self, root: Path, *, now: float, size_pressure: bool) -> bool:
+    def _evict(
+        self,
+        root: Path,
+        *,
+        now: float,
+        size_pressure: bool,
+        approved_ignored: CloneCacheEntry | None = None,
+    ) -> bool:
         with temporary_directory_lock(str(root)):
             entry = self._read(root)
             if entry is None or entry.restore_pending or _live_leases(entry):
@@ -971,18 +1132,53 @@ class CloneCache:
             ):
                 return False
             expected = {MARKER, *entry.repositories}
-            if {child.name for child in root.iterdir()} != expected:
+            actual = {child.name for child in root.iterdir()}
+            if actual != expected and actual != {MARKER}:
                 return False
             assert_temp_directory_unused(str(root))
+            worktrees = []
             for name, repo in entry.repositories.items():
                 project = root / name
-                if project.is_symlink() or not _reproducible(project, repo):
+                if actual == {MARKER}:
+                    break
+                if project.is_symlink() or not _reproducible(
+                    project, repo, include_ignored=approved_ignored is not None
+                ):
                     return False
                 repo.branch = _git(project, "symbolic-ref", "--short", "HEAD")
+                if (project / ".git").is_file():
+                    worktrees.append((project, _linked_worktree_common_dir(project)))
+            if approved_ignored is not None:
+                snapshot = _ignored_snapshot(root, tuple(sorted(entry.repositories)))
+                if snapshot != (
+                    approved_ignored.ignored_paths,
+                    approved_ignored.ignored_fingerprint,
+                ):
+                    raise ValueError(
+                        "ignored data changed since review; inspect and confirm again"
+                    )
+                for name in entry.repositories:
+                    if _git(
+                        root / name, "status", "--porcelain=v1", "--untracked-files=all"
+                    ):
+                        raise ValueError(
+                            "working-tree data changed since review; inspect again"
+                        )
             # Tombstone first: failures preserve recovery information even if removal is partial.
             entry.evicted_at = now
             _write(clone_cache_record_path(root), entry.model_dump_json())
             assert_temp_directory_unused(str(root))
+            for project, common in worktrees:
+                if _linked_worktree_common_dir(project) != common:
+                    raise ValueError("worktree source changed since review")
+                _git(
+                    common,
+                    "worktree",
+                    "remove",
+                    *(("--force",) if approved_ignored else ()),
+                    "--",
+                    str(project),
+                )
             shutil.rmtree(root)
             console_print(f"[dim]Clone cache retention removed: {root}[/dim]")
             return True
