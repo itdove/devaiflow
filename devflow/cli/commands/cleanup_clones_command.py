@@ -55,6 +55,7 @@ def _payload(entry: CloneCacheEntry, names: dict[Path, str]) -> dict[str, Any]:
         "reason": entry.reason,
         "reason_code": entry.reason_code,
         "repositories": list(entry.repositories),
+        "ignored_paths": list(entry.ignored_paths),
     }
 
 
@@ -66,6 +67,16 @@ def _print_entries(entries: list[CloneCacheEntry], names: dict[Path, str]) -> No
             f"[{index}] {session} | {entry.status} | {_format_size(entry.size)} | "
             f"last activity {last}\n    {entry.root}\n    {entry.reason}"
         )
+        if entry.ignored_paths:
+            console.print(
+                f"    {len(entry.ignored_paths)} ignored paths require separate approval:"
+            )
+            for path in entry.ignored_paths[:10]:
+                console.print(f"      {path}", markup=False)
+            if len(entry.ignored_paths) > 10:
+                console.print(
+                    "      (remaining paths available with --json --include-ignored)"
+                )
 
 
 @require_outside_claude
@@ -76,15 +87,23 @@ def cleanup_clones(
     dry_run: bool = False,
     force: bool = False,
     output_json_mode: bool = False,
+    include_ignored: bool = False,
 ) -> None:
     """Review retained clone-cache entries and remove confirmed selections."""
     config_loader = ConfigLoader()
     config = config_loader.load_config()
     cache = CloneCache(config)
-    entries = cache.inspect()
+    entries = (
+        cache.inspect(include_ignored=True) if include_ignored else cache.inspect()
+    )
     manager = SessionManager(config_loader)
     names = _session_names(entries, manager)
     eligible = [entry for entry in entries if entry.eligible]
+    candidates = [
+        entry
+        for entry in entries
+        if entry.eligible or (include_ignored and entry.status == "review_required")
+    ]
     no_candidates = (
         "No removable clone-cache entries found; all retained entries are protected."
         if entries
@@ -98,39 +117,51 @@ def cleanup_clones(
                 {
                     "entries": [_payload(item, names) for item in entries],
                     "eligible": [_payload(item, names) for item in eligible],
-                    "message": no_candidates if not eligible else None,
+                    "review_required": [
+                        _payload(item, names)
+                        for item in candidates
+                        if not item.eligible
+                    ],
+                    "message": no_candidates if not candidates else None,
                 },
             )
             return
     elif entries:
         _print_entries(entries, names)
+        if not include_ignored and any(
+            item.reason_code == "ignored_files_present" for item in entries
+        ):
+            console.print(
+                "Ignored files are not committed by Git. Use --include-ignored to review these "
+                "entries for separately confirmed deletion; --force does not approve ignored data."
+            )
 
     selected: list[CloneCacheEntry] = []
     if all_entries:
-        selected = eligible
+        selected = candidates
     elif select:
-        by_path = {str(entry.root): entry for entry in eligible}
+        by_path = {str(entry.root): entry for entry in candidates}
         by_index = {
             str(index): entry
             for index, entry in enumerate(entries, 1)
-            if entry.eligible
+            if entry in candidates
         }
         for value in select:
             entry = by_path.get(value) or by_index.get(value)
             if entry and entry not in selected:
                 selected.append(entry)
     elif not is_non_interactive(output_json_mode):
-        if not eligible:
+        if not candidates:
             console.print(no_candidates)
             return
         answer = Prompt.ask("Select entries by number/path, or 'all'", default="")
         if answer.strip().lower() == "all":
-            selected = eligible
+            selected = candidates
         elif answer.strip():
             by_index = {
                 str(index): entry
                 for index, entry in enumerate(entries, 1)
-                if entry.eligible
+                if entry in candidates
             }
             for value in answer.split(","):
                 entry = by_index.get(value.strip())
@@ -147,7 +178,7 @@ def cleanup_clones(
                     "refused": [],
                 },
             )
-        elif not eligible:
+        elif not candidates:
             console.print(no_candidates)
         return
 
@@ -192,7 +223,26 @@ def cleanup_clones(
     deleted: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
     for entry in selected:
-        removed, reason = cache.remove(entry.root)
+        if entry.status == "review_required":
+            if is_non_interactive(output_json_mode) or not Confirm.ask(
+                f"Permanently discard ALL {len(entry.ignored_paths)} ignored paths and their contents in {entry.root}? "
+                "This may include secrets, local configuration or virtual environments",
+                default=False,
+            ):
+                refused.append(
+                    {
+                        "path": str(entry.root),
+                        "reason": "ignored-data deletion not approved",
+                    }
+                )
+                if not output_json_mode:
+                    console.print(
+                        f"Preserved: {entry.root} (ignored-data deletion not approved)"
+                    )
+                continue
+            removed, reason = cache.remove(entry.root, approved_ignored=entry)
+        else:
+            removed, reason = cache.remove(entry.root)
         result = {"path": str(entry.root), "reason": reason}
         (deleted if removed else refused).append(result)
         if not output_json_mode:

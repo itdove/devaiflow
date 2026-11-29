@@ -116,6 +116,287 @@ def idle(repo: Path, days: float = 31) -> None:
     state.write_text(json.dumps(record))
 
 
+@pytest.fixture
+def linked_repo(cache, remote, tmp_path):
+    """Create an independently registered, pushed linked worktree."""
+    store, _ = cache
+    origin = tmp_path / "worktree-origin.git"
+    source = tmp_path / "worktree-source"
+    git(remote, "clone", "--bare", str(remote), str(origin))
+    git(origin, "clone", str(origin), str(source))
+    repo = store.base / "daf-session-linked" / "project-a"
+    repo.parent.mkdir(parents=True)
+    git(source, "worktree", "add", "-b", "feature", str(repo))
+    git(repo, "push", "-u", "origin", "feature")
+    store.use(repo, remote_url=str(origin))
+    idle(repo)
+    return repo, source, origin
+
+
+@pytest.mark.parametrize("layout", ["clone", "linked"])
+def test_ignored_data_requires_snapshot_approval(cache, remote, linked_repo, layout):
+    store, _ = cache
+    repo = managed(store, remote) if layout == "clone" else linked_repo[0]
+    (repo / "ignored.txt").write_text("local data, not committed\n")
+    idle(repo)
+    if layout == "linked":
+        clone_cache._linked_worktree_common_dir(repo)
+
+    assert not next(
+        item for item in store.inspect() if item.root == repo.parent
+    ).eligible
+    snapshot = next(
+        item for item in store.inspect(include_ignored=True) if item.root == repo.parent
+    )
+    assert snapshot.status == "review_required", snapshot.reason
+    assert snapshot.ignored_paths == ("project-a/ignored.txt",)
+    assert snapshot.ignored_fingerprint
+    assert not store.remove(repo.parent)[0]
+    store.prune()
+    assert repo.exists()
+
+    removed, reason = store.remove(repo.parent, approved_ignored=snapshot)
+
+    assert (removed, reason) == (True, None)
+    assert not repo.parent.exists()
+    if layout == "linked":
+        source = linked_repo[1]
+        assert str(repo) not in git(source, "worktree", "list", "--porcelain")
+        git(source, "worktree", "add", str(repo), "feature")
+        assert git(repo, "symbolic-ref", "--short", "HEAD") == "feature"
+
+
+@pytest.mark.parametrize(
+    "change", ["ignored_changed", "configuration", "untracked", "tracked"]
+)
+def test_ignored_approval_is_revalidated_before_removal(cache, remote, change):
+    store, _ = cache
+    repo = managed(store, remote)
+    (repo / "ignored.txt").write_text("original data")
+    idle(repo)
+    snapshot = store.inspect(include_ignored=True)[0]
+    if change == "ignored_changed":
+        (repo / "ignored.txt").write_text("different local data")
+    elif change == "configuration":
+        git(repo, "config", "status.showUntrackedFiles", "all")
+    elif change == "untracked":
+        (repo / "new.txt").write_text("new local work")
+    else:
+        (repo / "README.md").write_text("new tracked work")
+
+    removed, _ = store.remove(repo.parent, approved_ignored=snapshot)
+
+    assert not removed
+    assert repo.exists()
+    assert (
+        json.loads(clone_cache_record_path(repo.parent).read_text())["evicted_at"]
+        is None
+    )
+
+
+def test_new_ignored_path_after_review_is_preserved(cache, remote):
+    store, _ = cache
+    repo = managed(store, remote)
+    ignored = repo / "ignored.txt"
+    ignored.mkdir()
+    (ignored / "existing").write_text("local data")
+    idle(repo)
+    snapshot = store.inspect(include_ignored=True)[0]
+    (ignored / "new-secret").write_text("generic test-only value")
+
+    assert not store.remove(repo.parent, approved_ignored=snapshot)[0]
+    assert (ignored / "new-secret").exists()
+
+
+def test_ignored_symlink_removal_does_not_follow_its_target(cache, remote, tmp_path):
+    store, _ = cache
+    repo = managed(store, remote)
+    target = tmp_path / "external-data"
+    target.write_text("external content")
+    (repo / "ignored.txt").symlink_to(target)
+    idle(repo)
+    snapshot = store.inspect(include_ignored=True)[0]
+
+    assert store.remove(repo.parent, approved_ignored=snapshot) == (True, None)
+    assert target.read_text() == "external content"
+
+
+def test_deleted_remote_worktree_branch_is_retained_in_external_source(
+    cache, linked_repo
+):
+    store, _ = cache
+    repo, source, origin = linked_repo
+    saved = git(repo, "rev-parse", "HEAD")
+    git(origin, "update-ref", "-d", "refs/heads/feature")
+
+    assert store.inspect()[0].eligible
+    assert store.remove(repo.parent) == (True, None)
+    assert git(source, "rev-parse", "feature") == saved
+    assert str(repo) not in git(source, "worktree", "list", "--porcelain")
+
+
+def test_detached_linked_worktree_is_preserved(cache, linked_repo):
+    store, _ = cache
+    repo, _, _ = linked_repo
+    git(repo, "checkout", "--detach")
+
+    snapshot = store.inspect()[0]
+    assert snapshot.reason_code == "detached_worktree_head"
+    assert not store.remove(repo.parent)[0]
+
+
+@pytest.mark.parametrize("remote_changed", ["deleted", "rewritten"])
+def test_stale_tracking_cannot_authorize_losing_clone_commits(
+    cache, remote, tmp_path, remote_changed
+):
+    store, _ = cache
+    origin = tmp_path / "independent-origin.git"
+    git(remote, "clone", "--bare", str(remote), str(origin))
+    repo = managed(store, origin)
+    git(repo, "checkout", "-b", "feature")
+    (repo / "README.md").write_text("unique local content")
+    git(repo, "add", "README.md")
+    git(
+        repo,
+        "-c",
+        "user.name=Test User",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "Unique commit",
+    )
+    git(repo, "push", "-u", "origin", "feature")
+    if remote_changed == "deleted":
+        git(origin, "update-ref", "-d", "refs/heads/feature")
+    else:
+        git(
+            origin, "update-ref", "refs/heads/feature", git(origin, "rev-parse", "main")
+        )
+    idle(repo)
+
+    assert not store.inspect(include_ignored=True)[0].eligible
+    assert not store.remove(repo.parent)[0]
+    store.prune()
+    assert repo.exists()
+
+
+@pytest.mark.parametrize(
+    "problem", ["backpointer", "private_refs", "common_inside_root"]
+)
+def test_unverified_worktree_identity_is_preserved(cache, linked_repo, problem):
+    store, _ = cache
+    repo, source, _ = linked_repo
+    admin = Path(git(repo, "rev-parse", "--absolute-git-dir"))
+    if problem == "backpointer":
+        (admin / "gitdir").write_text(str(repo / "another-pointer") + "\n")
+    elif problem == "private_refs":
+        private_ref = admin / "refs" / "worktree" / "custom"
+        private_ref.parent.mkdir(parents=True, exist_ok=True)
+        private_ref.write_text(git(repo, "rev-parse", "HEAD") + "\n")
+    else:
+        shutil.move(str(source), str(repo.parent / "source"))
+
+    assert store.inspect(include_ignored=True)[0].status == "protected"
+    assert not store.remove(repo.parent)[0]
+    assert repo.exists()
+
+
+@pytest.mark.parametrize("state", ["tracked", "untracked", "ahead"])
+def test_ignored_review_does_not_hide_other_worktree_blockers(
+    cache, linked_repo, state
+):
+    store, _ = cache
+    repo, _, _ = linked_repo
+    (repo / "ignored.txt").write_text("local data")
+    if state == "tracked":
+        (repo / "README.md").write_text("uncommitted work")
+    elif state == "untracked":
+        (repo / "new.txt").write_text("untracked work")
+    else:
+        (repo / "README.md").write_text("unpushed work")
+        git(repo, "add", "README.md")
+        git(
+            repo,
+            "-c",
+            "user.name=Test User",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "Local change",
+        )
+
+    snapshot = store.inspect(include_ignored=True)[0]
+
+    assert snapshot.status == "protected"
+    assert not snapshot.ignored_paths
+    assert not store.remove(repo.parent)[0]
+
+
+def test_locked_worktree_is_preserved(cache, linked_repo):
+    store, _ = cache
+    repo, source, _ = linked_repo
+    git(source, "worktree", "lock", str(repo))
+
+    assert store.inspect(include_ignored=True)[0].status == "protected"
+    assert not store.remove(repo.parent)[0]
+    store.prune()
+    assert repo.exists()
+
+
+def test_worktree_locked_after_ignored_review_is_preserved(cache, linked_repo):
+    store, _ = cache
+    repo, source, _ = linked_repo
+    (repo / "ignored.txt").write_text("local data")
+    snapshot = store.inspect(include_ignored=True)[0]
+    git(source, "worktree", "lock", str(repo))
+
+    assert not store.remove(repo.parent, approved_ignored=snapshot)[0]
+    assert repo.exists()
+
+
+def test_separate_git_directory_does_not_receive_worktree_exemption(cache, remote):
+    store, _ = cache
+    repo = managed(store, remote)
+    git(repo, "init", "--separate-git-dir", str(repo / "git-admin"))
+    idle(repo)
+
+    assert not store.inspect(include_ignored=True)[0].eligible
+    assert not store.remove(repo.parent)[0]
+    assert (repo / "git-admin" / "objects").is_dir()
+
+
+def test_symlinked_worktree_pointer_is_preserved(cache, linked_repo, tmp_path):
+    store, _ = cache
+    repo, _, _ = linked_repo
+    pointer = repo / ".git"
+    saved = tmp_path / "pointer"
+    pointer.rename(saved)
+    pointer.symlink_to(saved)
+
+    assert not store.inspect()[0].eligible
+    assert not store.remove(repo.parent)[0]
+    assert saved.exists()
+
+
+def test_marker_only_root_is_removable_but_busy_root_is_not(cache, remote, monkeypatch):
+    store, _ = cache
+    repo = managed(store, remote)
+    shutil.rmtree(repo)
+    idle(repo)
+    check = Mock(side_effect=clone_cache.TemporaryDirectoryInUseError("busy root"))
+    monkeypatch.setattr(clone_cache, "assert_temp_directory_unused", check)
+
+    assert not store.inspect()[0].eligible
+    assert not store.remove(repo.parent)[0]
+    assert check.called
+
+    check.side_effect = None
+    assert store.inspect()[0].eligible
+    assert store.remove(repo.parent) == (True, None)
+
+
 @pytest.mark.parametrize("field", ["max_idle_days", "max_size_mb"])
 @pytest.mark.parametrize("value", [-1, 1.5, "1", True, None, float("inf")])
 def test_retention_rejects_invalid_limits(field, value):
@@ -270,7 +551,9 @@ def test_inspect_reports_unavailable_remote(cache, remote, monkeypatch):
     assert entries[0].reason_code == "remote_unavailable"
 
 
-def test_clean_clone_with_stale_tracking_ref_remains_eligible(cache, remote, tmp_path):
+def test_clean_clone_with_remote_advance_requires_verified_ancestry(
+    cache, remote, tmp_path
+):
     store, _ = cache
     repo = managed(store, remote)
     source = tmp_path / "source"
@@ -290,6 +573,8 @@ def test_clean_clone_with_stale_tracking_ref_remains_eligible(cache, remote, tmp
     git(source, "push", "origin", "main")
     idle(repo)
 
+    assert not store.inspect()[0].eligible
+    git(repo, "fetch", "origin")
     entries = store.inspect()
 
     assert entries[0].eligible
@@ -298,7 +583,9 @@ def test_clean_clone_with_stale_tracking_ref_remains_eligible(cache, remote, tmp
 def test_stale_remote_tracking_ref_does_not_pin_clean_clone(cache, remote):
     store, _ = cache
     repo = managed(store, remote)
-    git(repo, "update-ref", "refs/remotes/origin/old-pr", git(repo, "rev-parse", "HEAD"))
+    git(
+        repo, "update-ref", "refs/remotes/origin/old-pr", git(repo, "rev-parse", "HEAD")
+    )
     idle(repo)
 
     entries = store.inspect()

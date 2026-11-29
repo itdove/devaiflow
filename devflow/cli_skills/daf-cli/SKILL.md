@@ -101,6 +101,15 @@ entries with `--select`, select all currently eligible entries with `--all`,
 preview with `--dry-run`, or request machine-readable output with `--json`.
 It never bypasses lifecycle locks, process-holder checks, ownership markers, or
 reproducibility validation.
+From a regular terminal only, `--include-ignored` additionally reviews entries
+blocked solely by ignored files (for example virtual environments, caches or
+local configuration). They remain `review_required`, not automatically eligible.
+Use `--include-ignored --all --dry-run` or `--include-ignored --json` to preview;
+actual ignored-data deletion requires a separate default-No interactive approval
+for each selected root, even with `--force`. JSON/non-interactive mode cannot
+approve it. File-inventory changes since review cause cleanup to refuse removal.
+Committing/pushing tracked files or repeating `daf complete` does not remove
+ignored data. Run all maintenance commands outside an agent session.
 
 **Configuration changes** (run from regular terminal):
 - `daf context add/remove/reset`
