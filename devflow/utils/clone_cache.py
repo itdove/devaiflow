@@ -261,12 +261,44 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
     ).splitlines():
         ref, oid = line.split()
         allowed_logs.add(ref)
+        tracked_branch = False
         if ref.startswith(("refs/heads/", "refs/tags/")):
             if advertised.get(ref) != oid:
-                return False
+                if not ref.startswith("refs/heads/"):
+                    return False
+                if ref not in advertised:
+                    if not advertised:
+                        return False
+                    try:
+                        tracking = _git(
+                            repo,
+                            "show-ref",
+                            "--verify",
+                            "--hash",
+                            f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}",
+                        )
+                    except subprocess.SubprocessError:
+                        return False
+                    if tracking != oid:
+                        return False
+                    tracked_branch = True
+                try:
+                    tracking = _git(
+                        repo,
+                        "show-ref",
+                        "--verify",
+                        "--hash",
+                        f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}",
+                    )
+                    if tracking != oid:
+                        _git(repo, "merge-base", "--is-ancestor", oid, advertised[ref])
+                    else:
+                        tracked_branch = True
+                except (KeyError, subprocess.SubprocessError):
+                    return False
         elif not ref.startswith("refs/remotes/origin/"):
             return False
-        if oid in remote_ids:
+        if oid in remote_ids or tracked_branch:
             recoverable.add(oid)
     for path in (git_dir / "logs").rglob("*"):
         if (
@@ -280,7 +312,8 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
         repo,
         "rev-list",
         "--objects",
-        "--all",
+        "--branches",
+        "--tags",
         "--reflog",
         "HEAD",
         "--not",
@@ -301,6 +334,61 @@ def _reproducibility_reason(
             "repository_missing_or_incomplete",
             "repository directory is missing or incomplete",
         )
+    allowed = {
+        "HEAD",
+        "config",
+        "description",
+        "hooks",
+        "info",
+        "objects",
+        "refs",
+        "logs",
+        "index",
+        "packed-refs",
+        "FETCH_HEAD",
+        "ORIG_HEAD",
+        "COMMIT_EDITMSG",
+    }
+    if any(child.name not in allowed for child in git_dir.iterdir()):
+        return "git_metadata_changed", "unexpected Git metadata is present"
+    if any(path.is_symlink() for path in git_dir.rglob("*")):
+        return "git_metadata_changed", "symlinks are present in Git metadata"
+    if (git_dir / "objects" / "info" / "alternates").exists():
+        return "local_git_metadata", "Git alternates point to local-only objects"
+    if (git_dir / "objects" / "info" / "http-alternates").exists():
+        return "local_git_metadata", "Git HTTP alternates point to external objects"
+    object_layout = re.compile(
+        r"(?:[0-9a-f]{2}/[0-9a-f]{38}|pack/pack-[0-9a-f]{40}\.(?:pack|idx|rev|bitmap)"
+        r"|info/(?:packs|commit-graph|commit-graphs/(?:commit-graph-chain|graph-[0-9a-f]{40}\.graph)))"
+    )
+    if any(
+        path.is_file()
+        and not object_layout.fullmatch(path.relative_to(git_dir / "objects").as_posix())
+        for path in (git_dir / "objects").rglob("*")
+    ):
+        return "git_metadata_changed", "unexpected Git object data is present"
+    if any(
+        path.is_file() and not path.name.endswith(".sample")
+        for path in (git_dir / "hooks").rglob("*")
+    ):
+        return "local_git_metadata", "active local Git hooks are present"
+    exclude = git_dir / "info" / "exclude"
+    if exclude.exists() and any(
+        line.strip() and not line.lstrip().startswith("#")
+        for line in exclude.read_text().splitlines()
+    ):
+        return "local_git_metadata", "local Git excludes are present"
+    if any(
+        path.is_file() and path.name != "exclude" for path in (git_dir / "info").rglob("*")
+    ):
+        return "local_git_metadata", "additional Git info metadata is present"
+    description = git_dir / "description"
+    if description.exists() and description.read_text().strip() != (
+        "Unnamed repository; edit this file 'description' to name the repository."
+    ):
+        return "local_git_metadata", "the Git repository description has changed"
+    if _git(repo, "rev-parse", "--show-toplevel") != str(repo):
+        return "repository_path_mismatch", "repository path does not match its clone path"
     status = _git(
         repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"
     )
@@ -336,10 +424,92 @@ def _reproducibility_reason(
     remote = _git(repo, "config", "--get", "remote.origin.url")
     if not remote or remote != baseline.remote_url:
         return "remote_mismatch", "repository remote does not match the recorded origin"
+    if (
+        _git(repo, "config", "--get", "remote.origin.fetch")
+        != "+refs/heads/*:refs/remotes/origin/*"
+    ):
+        return "remote_fetch_configuration", "origin fetch configuration has changed"
     try:
-        _git(repo, "ls-remote", "--refs", "origin")
+        advertised = {
+            ref: oid
+            for oid, ref in (
+                line.split() for line in _git(repo, "ls-remote", "--refs", "origin").splitlines()
+            )
+        }
     except subprocess.SubprocessError:
         return "remote_unavailable", "the recorded origin could not be checked"
+    remote_ids = set(advertised.values())
+    recoverable = set()
+    allowed_logs = {"HEAD"}
+    for line in _git(repo, "for-each-ref", "--format=%(refname) %(objectname)").splitlines():
+        ref, oid = line.split()
+        allowed_logs.add(ref)
+        tracked_branch = False
+        if ref.startswith(("refs/heads/", "refs/tags/")):
+            if advertised.get(ref) != oid:
+                if not ref.startswith("refs/heads/"):
+                    return "local_refs_not_reproducible", "local tags differ from origin"
+                if ref not in advertised:
+                    if not advertised:
+                        return "remote_unavailable_or_empty", "origin has no advertised refs"
+                    try:
+                        tracking = _git(
+                            repo,
+                            "show-ref",
+                            "--verify",
+                            "--hash",
+                            f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}",
+                        )
+                    except subprocess.SubprocessError:
+                        return "remote_branch_missing", "local branch is missing from origin"
+                    if tracking != oid:
+                        return (
+                            "local_refs_not_reproducible",
+                            "local branch is ahead of its deleted remote branch",
+                        )
+                    tracked_branch = True
+                try:
+                    tracking = _git(
+                        repo,
+                        "show-ref",
+                        "--verify",
+                        "--hash",
+                        f"refs/remotes/origin/{ref.removeprefix('refs/heads/')}",
+                    )
+                    if tracking != oid:
+                        _git(repo, "merge-base", "--is-ancestor", oid, advertised[ref])
+                    else:
+                        tracked_branch = True
+                except (KeyError, subprocess.SubprocessError):
+                    return (
+                        "local_refs_not_reproducible",
+                        "local branch is ahead of or diverged from origin",
+                    )
+        elif not ref.startswith("refs/remotes/origin/"):
+            return "local_refs_not_reproducible", "local Git refs are not recoverable from origin"
+        if oid in remote_ids or tracked_branch:
+            recoverable.add(oid)
+    if any(
+        path.is_file() and path.relative_to(git_dir / "logs").as_posix() not in allowed_logs
+        for path in (git_dir / "logs").rglob("*")
+    ):
+        return "local_refs_not_reproducible", "local reflog data is not reproducible"
+    if not recoverable:
+        return "remote_unavailable_or_empty", "origin has no recoverable repository refs"
+    if _git(
+        repo,
+        "rev-list",
+        "--objects",
+        "--branches",
+        "--tags",
+        "--reflog",
+        "HEAD",
+        "--not",
+        *sorted(recoverable),
+    ):
+        return "local_git_objects", "local-only Git objects are present"
+    if _git(repo, "fsck", "--full", "--unreachable", "--no-progress"):
+        return "local_git_objects", "unreachable Git objects are present"
     if not _reproducible(repo, baseline):
         return (
             "unreproducible_repository_data",

@@ -1371,7 +1371,12 @@ stable `reason_code`. Repository diagnostics distinguish categories such as
 `repository_missing_or_incomplete`, `dirty_worktree`,
 `untracked_files_present`, `ignored_files_present`, `local_git_metadata`,
 `local_git_configuration`, `remote_mismatch`, `remote_unavailable`, and
-`unreproducible_repository_data`. These are diagnostic classifications only;
+`remote_branch_missing`, `local_refs_not_reproducible`, `local_git_objects`, and
+`unreproducible_repository_data`. A clean branch that only lags its recorded
+remote-tracking ref remains eligible when the live remote has advanced; local
+branches that are ahead or diverged remain protected. These are diagnostic classifications only;
+stale remote-tracking refs for deleted remote branches are ignored when they
+are not also represented by a local branch or tag.
 every protected category remains non-removable until it is explicitly verified.
 If no entries are eligible, cleanup reports that all retained entries are
 protected instead of prompting for a selection.
