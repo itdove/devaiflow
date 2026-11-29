@@ -53,6 +53,7 @@ def _payload(entry: CloneCacheEntry, names: dict[Path, str]) -> dict[str, Any]:
         "last_activity": entry.last_used,
         "status": entry.status,
         "reason": entry.reason,
+        "reason_code": entry.reason_code,
         "repositories": list(entry.repositories),
     }
 
@@ -83,17 +84,27 @@ def cleanup_clones(
     entries = cache.inspect()
     manager = SessionManager(config_loader)
     names = _session_names(entries, manager)
+    eligible = [entry for entry in entries if entry.eligible]
+    no_candidates = (
+        "No removable clone-cache entries found; all retained entries are protected."
+        if entries
+        else "No managed clone-cache entries found."
+    )
 
     if output_json_mode:
         if not select and not all_entries:
-            output_json(True, {"entries": [_payload(item, names) for item in entries]})
+            output_json(
+                True,
+                {
+                    "entries": [_payload(item, names) for item in entries],
+                    "eligible": [_payload(item, names) for item in eligible],
+                    "message": no_candidates if not eligible else None,
+                },
+            )
             return
     elif entries:
         _print_entries(entries, names)
-    elif not output_json_mode:
-        console.print("No managed clone-cache entries found.")
 
-    eligible = [entry for entry in entries if entry.eligible]
     selected: list[CloneCacheEntry] = []
     if all_entries:
         selected = eligible
@@ -109,6 +120,9 @@ def cleanup_clones(
             if entry and entry not in selected:
                 selected.append(entry)
     elif not is_non_interactive(output_json_mode):
+        if not eligible:
+            console.print(no_candidates)
+            return
         answer = Prompt.ask("Select entries by number/path, or 'all'", default="")
         if answer.strip().lower() == "all":
             selected = eligible
@@ -133,6 +147,8 @@ def cleanup_clones(
                     "refused": [],
                 },
             )
+        elif not eligible:
+            console.print(no_candidates)
         return
 
     if not output_json_mode:
