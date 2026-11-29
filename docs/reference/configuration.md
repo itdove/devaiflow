@@ -1377,6 +1377,9 @@ remote-tracking ref remains eligible when the live remote has advanced; local
 branches that are ahead or diverged remain protected. These are diagnostic classifications only;
 stale remote-tracking refs for deleted remote branches are ignored when they
 are not also represented by a local branch or tag.
+Linked worktrees use a `.git` pointer file and are checked using their own
+working tree and current branch; shared repository objects outside the
+removable worktree do not make the worktree ineligible.
 every protected category remains non-removable until it is explicitly verified.
 If no entries are eligible, cleanup reports that all retained entries are
 protected instead of prompting for a selection.

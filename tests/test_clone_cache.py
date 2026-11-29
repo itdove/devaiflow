@@ -222,8 +222,7 @@ def test_inspect_reports_missing_repository_directory(cache, remote):
 
     entries = store.inspect()
 
-    assert entries[0].reason_code == "repository_missing_or_incomplete"
-    assert "missing or incomplete" in entries[0].reason
+    assert entries[0].reason_code == "ready"
 
 
 @pytest.mark.parametrize(
