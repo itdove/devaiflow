@@ -1366,7 +1366,15 @@ All cached roots/repositories are considered, not just the active conversation.
 Session metadata and agent conversation storage are never cache-eviction targets.
 To review retained entries explicitly, run `daf maintenance cleanup-clones` or
 use the dashboard's **Retained Clones** page. Protected, busy, dirty, unknown,
-and unreproducible entries remain in place and are reported with a reason.
+and unreproducible entries remain in place and are reported with a reason and
+stable `reason_code`. Repository diagnostics distinguish categories such as
+`repository_missing_or_incomplete`, `dirty_worktree`,
+`untracked_files_present`, `ignored_files_present`, `local_git_metadata`,
+`local_git_configuration`, `remote_mismatch`, `remote_unavailable`, and
+`unreproducible_repository_data`. These are diagnostic classifications only;
+every protected category remains non-removable until it is explicitly verified.
+If no entries are eligible, cleanup reports that all retained entries are
+protected instead of prompting for a selection.
 See [session management](../guides/session-management.md#temporary-clones-and-safe-recovery)
 for reopen behavior and explicit cleanup compatibility.
 

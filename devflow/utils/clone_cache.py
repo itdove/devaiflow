@@ -66,6 +66,7 @@ class CloneCacheEntry:
     status: str
     reason: str
     repositories: tuple[str, ...] = ()
+    reason_code: str = "ready"
 
     @property
     def eligible(self) -> bool:
@@ -91,7 +92,15 @@ def _write(path: Path, text: str) -> None:
 def _git(repo: Path, *args: str) -> str:
     """Run a bounded, non-interactive Git check; errors always protect the clone."""
     result = subprocess.run(
-        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(repo), *args],
+        [
+            "git",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-C",
+            str(repo),
+            *args,
+        ],
         capture_output=True,
         text=True,
         check=True,
@@ -174,7 +183,10 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
         for line in exclude.read_text().splitlines()
     ):
         return False
-    if any(path.is_file() and path.name != "exclude" for path in (git_dir / "info").rglob("*")):
+    if any(
+        path.is_file() and path.name != "exclude"
+        for path in (git_dir / "info").rglob("*")
+    ):
         return False
     description = git_dir / "description"
     if description.exists() and description.read_text().strip() != (
@@ -183,7 +195,9 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
         return False
     if _git(repo, "rev-parse", "--show-toplevel") != str(repo):
         return False
-    if _git(repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"):
+    if _git(
+        repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"
+    ):
         return False
     # Additional local configuration is not recreated by git clone.
     keys = _git(repo, "config", "--local", "--name-only", "--list").splitlines()
@@ -235,13 +249,16 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
     advertised = {
         ref: oid
         for oid, ref in (
-            line.split() for line in _git(repo, "ls-remote", "--refs", "origin").splitlines()
+            line.split()
+            for line in _git(repo, "ls-remote", "--refs", "origin").splitlines()
         )
     }
     remote_ids = set(advertised.values())
     recoverable = set()
     allowed_logs = {"HEAD"}
-    for line in _git(repo, "for-each-ref", "--format=%(refname) %(objectname)").splitlines():
+    for line in _git(
+        repo, "for-each-ref", "--format=%(refname) %(objectname)"
+    ).splitlines():
         ref, oid = line.split()
         allowed_logs.add(ref)
         if ref.startswith(("refs/heads/", "refs/tags/")):
@@ -252,16 +269,83 @@ def _reproducible(repo: Path, baseline: _Repository) -> bool:
         if oid in remote_ids:
             recoverable.add(oid)
     for path in (git_dir / "logs").rglob("*"):
-        if path.is_file() and path.relative_to(git_dir / "logs").as_posix() not in allowed_logs:
+        if (
+            path.is_file()
+            and path.relative_to(git_dir / "logs").as_posix() not in allowed_logs
+        ):
             return False
     if not recoverable:
         return False
     if _git(
-        repo, "rev-list", "--objects", "--all", "--reflog", "HEAD", "--not", *sorted(recoverable)
+        repo,
+        "rev-list",
+        "--objects",
+        "--all",
+        "--reflog",
+        "HEAD",
+        "--not",
+        *sorted(recoverable),
     ):
         return False
     # Includes unreachable loose objects not named by branches, tags or reflogs.
     return not _git(repo, "fsck", "--full", "--unreachable", "--no-progress")
+
+
+def _reproducibility_reason(
+    repo: Path, baseline: _Repository
+) -> tuple[str, str] | None:
+    """Return a stable category and actionable message for a failed check."""
+    git_dir = repo / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir() or baseline.local_files is None:
+        return (
+            "repository_missing_or_incomplete",
+            "repository directory is missing or incomplete",
+        )
+    status = _git(
+        repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"
+    )
+    if status:
+        lines = status.splitlines()
+        if any(line.startswith("!!") for line in lines):
+            return "ignored_files_present", "ignored files are present"
+        if any(line.startswith("??") for line in lines):
+            return "untracked_files_present", "untracked files are present"
+        return "dirty_worktree", "tracked working-tree changes are present"
+    if _local_files(repo) != baseline.local_files:
+        return "local_git_metadata", "local Git metadata has changed"
+    keys = _git(repo, "config", "--local", "--name-only", "--list").splitlines()
+    allowed_keys = {
+        "core.repositoryformatversion",
+        "core.filemode",
+        "core.bare",
+        "core.logallrefupdates",
+        "core.ignorecase",
+        "core.precomposeunicode",
+        "remote.origin.url",
+        "remote.origin.fetch",
+    }
+    if len(keys) != len(set(keys)) or any(
+        key not in allowed_keys
+        and not (key.startswith("branch.") and key.endswith((".remote", ".merge")))
+        for key in keys
+    ):
+        return (
+            "local_git_configuration",
+            "additional local Git configuration is present",
+        )
+    remote = _git(repo, "config", "--get", "remote.origin.url")
+    if not remote or remote != baseline.remote_url:
+        return "remote_mismatch", "repository remote does not match the recorded origin"
+    try:
+        _git(repo, "ls-remote", "--refs", "origin")
+    except subprocess.SubprocessError:
+        return "remote_unavailable", "the recorded origin could not be checked"
+    if not _reproducible(repo, baseline):
+        return (
+            "unreproducible_repository_data",
+            "local or unreproducible repository data is present",
+        )
+    return None
 
 
 def _size(path: Path) -> int:
@@ -296,14 +380,19 @@ class CloneCache:
 
         self.base = get_clone_base_dir(config).resolve()
         policy = getattr(config, "clone_retention", None)
-        self.policy = policy if isinstance(policy, CloneRetentionConfig) else CloneRetentionConfig()
+        self.policy = (
+            policy
+            if isinstance(policy, CloneRetentionConfig)
+            else CloneRetentionConfig()
+        )
 
     def _root(self, path: Path) -> Path | None:
         # Do not resolve a symlinked entry into another (potentially managed) entry.
         path = Path(os.path.abspath(path.expanduser()))
         root = (
             path.parent
-            if path.parent.parent == self.base and path.parent.name.startswith("daf-session-")
+            if path.parent.parent == self.base
+            and path.parent.name.startswith("daf-session-")
             else path
         )
         if root.parent != self.base or not root.name.startswith(
@@ -325,7 +414,8 @@ class CloneCache:
             if not other_base and entry.base != str(self.base):
                 return None
             if any(
-                name in {"", ".", ".."} or Path(name).name != name for name in entry.repositories
+                name in {"", ".", ".."} or Path(name).name != name
+                for name in entry.repositories
             ):
                 return None
             if not math.isfinite(entry.last_used):
@@ -355,7 +445,9 @@ class CloneCache:
         """Resolve the same enclosing lock before initial registration and after eviction."""
         path = Path(os.path.abspath(path.expanduser()))
         return str(
-            self._root(path) or self._recorded_root(path) or get_temp_directory_root(str(path))
+            self._root(path)
+            or self._recorded_root(path)
+            or get_temp_directory_root(str(path))
         )
 
     def use(
@@ -396,13 +488,21 @@ class CloneCache:
                 and created
             ):
                 _write(marker, entry.token)
-            elif not marker.is_file() or marker.is_symlink() or marker.read_text() != entry.token:
+            elif (
+                not marker.is_file()
+                or marker.is_symlink()
+                or marker.read_text() != entry.token
+            ):
                 return
             if path != root:
-                previous = entry.repositories.get(path.name, _Repository(remote_url=remote_url))
+                previous = entry.repositories.get(
+                    path.name, _Repository(remote_url=remote_url)
+                )
                 if (path / ".git").is_dir():
                     try:
-                        previous.remote_url = _git(path, "config", "--get", "remote.origin.url")
+                        previous.remote_url = _git(
+                            path, "config", "--get", "remote.origin.url"
+                        )
                         previous.branch = None
                         previous.branch = _git(path, "symbolic-ref", "--short", "HEAD")
                         if created:
@@ -470,13 +570,27 @@ class CloneCache:
                 size = None
             if self._root(root) != root or not root.is_dir():
                 entries.append(
-                    CloneCacheEntry(root, None, size, "protected", "outside managed clone layout")
+                    CloneCacheEntry(
+                        root,
+                        None,
+                        size,
+                        "protected",
+                        "outside managed clone layout",
+                        reason_code="outside_managed_layout",
+                    )
                 )
                 continue
             entry = self._read(root)
             if entry is None:
                 entries.append(
-                    CloneCacheEntry(root, None, size, "protected", "unknown or corrupt ownership record")
+                    CloneCacheEntry(
+                        root,
+                        None,
+                        size,
+                        "protected",
+                        "unknown or corrupt ownership record",
+                        reason_code="ownership_record_invalid",
+                    )
                 )
                 continue
             repositories = tuple(sorted(entry.repositories))
@@ -489,9 +603,17 @@ class CloneCache:
                     "eligible" if reason is None else "protected",
                     "ready for explicit removal" if reason is None else reason,
                     repositories,
+                    self._protection_reason_code(root, entry, reason),
                 )
             )
-        return sorted(entries, key=lambda item: (item.last_used is None, item.last_used or 0, str(item.root)))
+        return sorted(
+            entries,
+            key=lambda item: (
+                item.last_used is None,
+                item.last_used or 0,
+                str(item.root),
+            ),
+        )
 
     def _protection_reason(self, root: Path, entry: _Entry) -> str | None:
         """Return the first conservative reason a root cannot be removed."""
@@ -501,20 +623,54 @@ class CloneCache:
             return "an active lease is present"
         marker = root / MARKER
         try:
-            if self._root(root) != root or marker.is_symlink() or marker.read_text() != entry.token:
+            if (
+                self._root(root) != root
+                or marker.is_symlink()
+                or marker.read_text() != entry.token
+            ):
                 return "ownership marker is missing or changed"
-            if {child.name for child in root.iterdir()} != {MARKER, *entry.repositories}:
+            actual = {child.name for child in root.iterdir()}
+            expected = {MARKER, *entry.repositories}
+            missing = expected - actual
+            if missing:
+                return "repository directory is missing or incomplete"
+            if actual - expected:
                 return "unexpected files are present"
             assert_temp_directory_unused(str(root))
             for name, repository in entry.repositories.items():
                 project = root / name
-                if project.is_symlink() or not _reproducible(project, repository):
-                    return "local or unreproducible repository data is present"
+                if project.is_symlink():
+                    return "repository directory is missing or incomplete"
+                detail = _reproducibility_reason(project, repository)
+                if detail is not None:
+                    return detail[1]
         except TemporaryDirectoryInUseError as error:
             return str(error)
         except (OSError, subprocess.SubprocessError, ValueError):
             return "contents could not be safely verified"
         return None
+
+    def _protection_reason_code(
+        self, root: Path, entry: _Entry, reason: str | None
+    ) -> str:
+        """Return a stable diagnostic category matching the displayed reason."""
+        if reason is None:
+            return "ready"
+        direct = {
+            "recovery is incomplete": "recovery_incomplete",
+            "an active lease is present": "active_lease",
+            "ownership marker is missing or changed": "ownership_marker_changed",
+            "repository directory is missing or incomplete": "repository_missing_or_incomplete",
+            "unexpected files are present": "unexpected_files",
+            "contents could not be safely verified": "verification_failed",
+        }
+        if reason in direct:
+            return direct[reason]
+        for name, repository in entry.repositories.items():
+            detail = _reproducibility_reason(root / name, repository)
+            if detail is not None:
+                return detail[0]
+        return "verification_failed"
 
     def remove(self, root: Path) -> tuple[bool, str | None]:
         """Remove one explicitly selected root using eviction safeguards."""
@@ -524,10 +680,19 @@ class CloneCache:
         try:
             if self._evict(root, now=time.time(), size_pressure=True):
                 return True, None
-        except (OSError, subprocess.SubprocessError, TemporaryDirectoryInUseError, ValueError) as error:
+        except (
+            OSError,
+            subprocess.SubprocessError,
+            TemporaryDirectoryInUseError,
+            ValueError,
+        ) as error:
             return False, str(error)
         inspected = next((item for item in self.inspect() if item.root == root), None)
-        return False, inspected.reason if inspected else "entry disappeared or could not be verified"
+        return False, (
+            inspected.reason
+            if inspected
+            else "entry disappeared or could not be verified"
+        )
 
     def _evict(self, root: Path, *, now: float, size_pressure: bool) -> bool:
         with temporary_directory_lock(str(root)):
@@ -541,7 +706,11 @@ class CloneCache:
             if not expired and not size_pressure:
                 return False  # Activity may have refreshed since candidate discovery.
             marker = root / MARKER
-            if self._root(root) != root or marker.is_symlink() or marker.read_text() != entry.token:
+            if (
+                self._root(root) != root
+                or marker.is_symlink()
+                or marker.read_text() != entry.token
+            ):
                 return False
             expected = {MARKER, *entry.repositories}
             if {child.name for child in root.iterdir()} != expected:
@@ -562,7 +731,9 @@ class CloneCache:
 
     def prune(self, *, exclude_paths: set[Path] | None = None) -> None:
         """Expire idle entries, then remove reproducible LRU entries until within budget."""
-        if not self.base.is_dir() or not (self.policy.max_idle_days or self.policy.max_size_mb):
+        if not self.base.is_dir() or not (
+            self.policy.max_idle_days or self.policy.max_size_mb
+        ):
             return
         excluded_roots = {
             root

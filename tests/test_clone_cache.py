@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -88,7 +89,9 @@ def cache(tmp_path, monkeypatch):
     monkeypatch.setenv("DEVAIFLOW_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(clone_cache, "time", SimpleNamespace(time=lambda: NOW))
     config = Config(
-        jira=JiraConfig(url="https://jira.example.com", user="test-user", transitions={}),
+        jira=JiraConfig(
+            url="https://jira.example.com", user="test-user", transitions={}
+        ),
         repos=RepoConfig(),
         clone_dir=str(tmp_path / "clones"),
         clone_retention=CloneRetentionConfig(max_idle_days=30, max_size_mb=0),
@@ -121,13 +124,18 @@ def test_retention_rejects_invalid_limits(field, value):
 
 
 def test_finite_defaults_and_independent_disable():
-    assert CloneRetentionConfig().model_dump() == {"max_idle_days": 30, "max_size_mb": 10240}
+    assert CloneRetentionConfig().model_dump() == {
+        "max_idle_days": 30,
+        "max_size_mb": 10240,
+    }
     assert CloneRetentionConfig(max_idle_days=0).max_size_mb == 10240
     assert CloneRetentionConfig(max_size_mb=0).max_idle_days == 30
 
 
 @pytest.mark.parametrize("cleanup", [False, True])
-def test_split_config_round_trip_preserves_policy_root_and_explicit_cleanup(cache, cleanup):
+def test_split_config_round_trip_preserves_policy_root_and_explicit_cleanup(
+    cache, cleanup
+):
     _, config = cache
     config.clone_retention = CloneRetentionConfig(max_idle_days=7, max_size_mb=256)
     config.concurrency.cleanup_on_complete = cleanup
@@ -161,7 +169,9 @@ def test_activity_refresh_does_not_use_directory_mtime(cache, remote):
     idle(repo, 0)  # The newly recorded timestamp survives process exit.
     store.prune()
     assert repo.exists()
-    assert json.loads(clone_cache_record_path(repo.parent).read_text())["last_used"] == NOW
+    assert (
+        json.loads(clone_cache_record_path(repo.parent).read_text())["last_used"] == NOW
+    )
 
 
 def test_inspect_lists_eligible_entry_with_retention_details(cache, remote):
@@ -199,8 +209,66 @@ def test_inspect_reports_dirty_entry_as_protected(cache, remote):
     entries = store.inspect()
 
     assert entries[0].status == "protected"
-    assert "unreproducible" in entries[0].reason
+    assert "working-tree changes" in entries[0].reason
+    assert entries[0].reason_code == "dirty_worktree"
     assert repo.parent.exists()
+
+
+def test_inspect_reports_missing_repository_directory(cache, remote):
+    store, _ = cache
+    repo = managed(store, remote)
+    shutil.rmtree(repo)
+    idle(repo)
+
+    entries = store.inspect()
+
+    assert entries[0].reason_code == "repository_missing_or_incomplete"
+    assert "missing or incomplete" in entries[0].reason
+
+
+@pytest.mark.parametrize(
+    "change,expected",
+    [
+        ("untracked", "untracked_files_present"),
+        ("ignored", "ignored_files_present"),
+        ("config", "local_git_configuration"),
+        ("remote", "remote_mismatch"),
+    ],
+)
+def test_inspect_reports_granular_repository_reasons(cache, remote, change, expected):
+    store, _ = cache
+    repo = managed(store, remote)
+    if change == "untracked":
+        (repo / "new.txt").write_text("local work")
+    elif change == "ignored":
+        (repo / "ignored.txt").write_text("local work")
+    elif change == "config":
+        git(repo, "config", "custom.setting", "local configuration")
+    else:
+        git(repo, "remote", "set-url", "origin", str(repo))
+    idle(repo)
+
+    entries = store.inspect()
+
+    assert entries[0].reason_code == expected
+
+
+def test_inspect_reports_unavailable_remote(cache, remote, monkeypatch):
+    store, _ = cache
+    repo = managed(store, remote)
+    idle(repo)
+    original = clone_cache._git
+
+    def unavailable(path, *args):
+        if args[0] == "ls-remote":
+            raise subprocess.CalledProcessError(128, "git")
+        return original(path, *args)
+
+    monkeypatch.setattr(clone_cache, "_git", unavailable)
+
+    entries = store.inspect()
+
+    assert entries[0].reason_code == "remote_unavailable"
 
 
 def test_size_lru_and_equal_time_name_tiebreak(cache, remote, monkeypatch):
@@ -269,7 +337,9 @@ def test_local_only_work_is_never_evicted(cache, remote, change):
     if change == "dirty":
         (repo / "README.md").write_text("Modified content")
     elif change in {"untracked", "ignored"}:
-        (repo / ("ignored.txt" if change == "ignored" else "new.txt")).write_text("Local work")
+        (repo / ("ignored.txt" if change == "ignored" else "new.txt")).write_text(
+            "Local work"
+        )
     elif change in {"unpushed", "reflog"}:
         if change == "reflog":
             git(repo, "checkout", "-b", "temporary")
@@ -289,7 +359,14 @@ def test_local_only_work_is_never_evicted(cache, remote, change):
             git(repo, "branch", "-D", "temporary")
     elif change == "stash":
         (repo / "README.md").write_text("Stashed work")
-        git(repo, "-c", "user.name=Test User", "-c", "user.email=test@example.com", "stash")
+        git(
+            repo,
+            "-c",
+            "user.name=Test User",
+            "-c",
+            "user.email=test@example.com",
+            "stash",
+        )
     elif change == "branch":
         git(repo, "branch", "local-only")
     elif change == "tag":
@@ -324,7 +401,9 @@ def test_local_only_init_template_data_is_protected(cache, remote, metadata):
         (repo / ".git" / "info" / "exclude").write_text("Local patterns\n")
     else:
         (repo / ".git" / "description").write_text("Local repository description")
-    store.use(repo, created=True)  # Simulate metadata installed by git clone's init template.
+    store.use(
+        repo, created=True
+    )  # Simulate metadata installed by git clone's init template.
     idle(repo)
     store.prune()
     assert repo.exists()
@@ -345,7 +424,9 @@ def test_sibling_repositories_cannot_prove_each_others_recoverability(cache, rem
     assert a.exists() and b.exists()
 
 
-def test_cached_remote_refs_are_not_proof_of_reproducibility(cache, remote, monkeypatch):
+def test_cached_remote_refs_are_not_proof_of_reproducibility(
+    cache, remote, monkeypatch
+):
     store, _ = cache
     repo = managed(store, remote)
     idle(repo)
@@ -394,7 +475,9 @@ def test_unknown_paths_and_legacy_metadata_are_protected(cache, remote):
     assert repo.exists() and unknown.exists()
 
 
-def test_size_includes_git_and_warns_instead_of_deleting_protected_work(cache, remote, monkeypatch):
+def test_size_includes_git_and_warns_instead_of_deleting_protected_work(
+    cache, remote, monkeypatch
+):
     store, _ = cache
     store.policy = CloneRetentionConfig(max_idle_days=0, max_size_mb=1)
     repo = managed(store, remote)
@@ -439,7 +522,12 @@ def test_orphan_process_cwd_protects_clone_without_a_lease(cache, remote):
     repo = managed(store, remote)
     idle(repo)
     process = subprocess.Popen(
-        [sys.executable, "-u", "-c", "import sys; print('ready', flush=True); sys.stdin.read()"],
+        [
+            sys.executable,
+            "-u",
+            "-c",
+            "import sys; print('ready', flush=True); sys.stdin.read()",
+        ],
         cwd=repo,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -455,7 +543,9 @@ def test_orphan_process_cwd_protects_clone_without_a_lease(cache, remote):
     assert not repo.exists()
 
 
-def test_reopen_between_discovery_and_removal_refreshes_protection(cache, remote, monkeypatch):
+def test_reopen_between_discovery_and_removal_refreshes_protection(
+    cache, remote, monkeypatch
+):
     store, _ = cache
     repo = managed(store, remote)
     idle(repo)
@@ -488,13 +578,17 @@ def test_prune_failures_preserve_work_and_do_not_abort_allocation(
         monkeypatch.setattr(clone_cache, "_git", offline)
     else:
         error = PermissionError if failure == "permissions" else FileNotFoundError
-        monkeypatch.setattr(clone_cache.shutil, "rmtree", Mock(side_effect=error("unavailable")))
+        monkeypatch.setattr(
+            clone_cache.shutil, "rmtree", Mock(side_effect=error("unavailable"))
+        )
     store.prune()
     assert repo.exists()
     assert create_empty_temp_directory(config=config)
 
 
-def test_allocation_and_recovery_apply_policy_before_and_after_clone(cache, remote, monkeypatch):
+def test_allocation_and_recovery_apply_policy_before_and_after_clone(
+    cache, remote, monkeypatch
+):
     store, config = cache
     source = managed(store, remote)
     prune = Mock()
@@ -508,7 +602,9 @@ def test_allocation_and_recovery_apply_policy_before_and_after_clone(cache, remo
     assert prune.call_count == 2
     assert git(target, "branch", "--show-current") == "main"
     prune.reset_mock()
-    monkeypatch.setattr("devflow.utils.temp_directory.Confirm.ask", lambda *a, **k: True)
+    monkeypatch.setattr(
+        "devflow.utils.temp_directory.Confirm.ask", lambda *a, **k: True
+    )
     monkeypatch.setattr(
         "devflow.utils.temp_directory._prompt_for_branch_selection", lambda *a: None
     )
@@ -571,13 +667,17 @@ def test_evicted_reopen_keeps_identity_branch_and_path_without_original_workspac
 ):
     store, config = cache
     repo = managed(store, remote)
-    manager, session = session_for_clone(config, repo, store.base.parent / "missing-workspace")
+    manager, session = session_for_clone(
+        config, repo, store.base.parent / "missing-workspace"
+    )
     idle(repo)
     store.prune()
     assert not repo.exists()
     output = Mock()
     monkeypatch.setattr("devflow.cli.commands.open_command.console.print", output)
-    monkeypatch.setattr("devflow.cli.commands.open_command._copy_conversation_to_temp", Mock())
+    monkeypatch.setattr(
+        "devflow.cli.commands.open_command._copy_conversation_to_temp", Mock()
+    )
     assert _restore_session_clone(session, manager, config)
     assert repo.is_dir()
     assert git(repo, "branch", "--show-current") == "main"
@@ -588,15 +688,20 @@ def test_evicted_reopen_keeps_identity_branch_and_path_without_original_workspac
 
 
 @pytest.mark.parametrize("failure", ["offline", "missing-remote", "branch-missing"])
-def test_recovery_failure_preserves_metadata_and_conversation(cache, remote, monkeypatch, failure):
+def test_recovery_failure_preserves_metadata_and_conversation(
+    cache, remote, monkeypatch, failure
+):
     store, config = cache
     repo = managed(store, remote)
-    manager, session = session_for_clone(config, repo, store.base.parent / "missing-workspace")
+    manager, session = session_for_clone(
+        config, repo, store.base.parent / "missing-workspace"
+    )
     idle(repo)
     store.prune()
     if failure == "offline":
         monkeypatch.setattr(
-            "devflow.utils.temp_directory.GitUtils.clone_repository", lambda *a, **k: False
+            "devflow.utils.temp_directory.GitUtils.clone_repository",
+            lambda *a, **k: False,
         )
     elif failure == "missing-remote":
         clone_cache_record_path(repo.parent).unlink()
@@ -622,7 +727,12 @@ def test_nondefault_recorded_branch_is_restored(cache, remote, tmp_path, monkeyp
     store, config = cache
     origin = tmp_path / "branch-origin.git"
     git(remote, "clone", "--bare", str(remote), str(origin))
-    git(origin, "update-ref", "refs/heads/release/test", git(origin, "rev-parse", "main"))
+    git(
+        origin,
+        "update-ref",
+        "refs/heads/release/test",
+        git(origin, "rev-parse", "main"),
+    )
     repo = managed(store, origin)
     git(repo, "checkout", "release/test")
     store.use(repo)
@@ -632,7 +742,9 @@ def test_nondefault_recorded_branch_is_restored(cache, remote, tmp_path, monkeyp
     idle(repo)
     store.prune()
     assert not repo.exists()
-    monkeypatch.setattr("devflow.cli.commands.open_command._copy_conversation_to_temp", Mock())
+    monkeypatch.setattr(
+        "devflow.cli.commands.open_command._copy_conversation_to_temp", Mock()
+    )
     assert _restore_session_clone(session, manager, config)
     assert git(repo, "branch", "--show-current") == "release/test"
     assert session.active_conversation.ai_agent_session_id == "ses_saved"
@@ -643,10 +755,14 @@ def test_failed_branch_recovery_cannot_reuse_wrong_branch_on_retry(cache, remote
     repo = managed(store, remote)
     idle(repo)
     store.prune()
-    assert not clone_repository_at_path(str(remote), repo, branch="missing-branch", config=config)
+    assert not clone_repository_at_path(
+        str(remote), repo, branch="missing-branch", config=config
+    )
     assert store.pending_recovery(repo)
     assert git(repo, "branch", "--show-current") == "main"
-    assert not clone_repository_at_path(str(remote), repo, branch="missing-branch", config=config)
+    assert not clone_repository_at_path(
+        str(remote), repo, branch="missing-branch", config=config
+    )
     assert store.pending_recovery(repo)
     assert clone_repository_at_path(str(remote), repo, branch="main", config=config)
     assert not store.pending_recovery(repo)
@@ -659,9 +775,17 @@ def test_replaced_repository_does_not_silently_resume_a_different_origin(
     repo = managed(store, remote)
     manager, session = session_for_clone(config, repo, store.base.parent / "source")
     before = session.model_dump()
-    git(repo, "remote", "set-url", "origin", str(store.base.parent / "different-origin.git"))
+    git(
+        repo,
+        "remote",
+        "set-url",
+        "origin",
+        str(store.base.parent / "different-origin.git"),
+    )
     copy = Mock()
-    monkeypatch.setattr("devflow.cli.commands.open_command._copy_conversation_to_temp", copy)
+    monkeypatch.setattr(
+        "devflow.cli.commands.open_command._copy_conversation_to_temp", copy
+    )
     assert _restore_session_clone(session, manager, config) is False
     assert session.model_dump() == before
     copy.assert_not_called()
@@ -743,15 +867,21 @@ def test_atomic_record_failure_preserves_previous_state(cache, remote, monkeypat
     repo = managed(store, remote)
     state = clone_cache_record_path(repo.parent)
     before = state.read_bytes()
-    monkeypatch.setattr(clone_cache.os, "replace", Mock(side_effect=PermissionError("unavailable")))
+    monkeypatch.setattr(
+        clone_cache.os, "replace", Mock(side_effect=PermissionError("unavailable"))
+    )
     with pytest.raises(PermissionError):
         store.use(repo)
     assert state.read_bytes() == before
     assert list(state.parent.iterdir()) == [state]
 
 
-@pytest.mark.parametrize("damage", ["invalid-json", "nonce", "path-traversal", "reused-pid"])
-def test_invalid_ownership_is_protected_and_stale_pid_is_not_a_pin(cache, remote, damage):
+@pytest.mark.parametrize(
+    "damage", ["invalid-json", "nonce", "path-traversal", "reused-pid"]
+)
+def test_invalid_ownership_is_protected_and_stale_pid_is_not_a_pin(
+    cache, remote, damage
+):
     store, _ = cache
     repo = managed(store, remote)
     idle(repo)
@@ -782,7 +912,9 @@ def test_failed_open_returns_clean_json_without_launch_or_identity_change(
 
     store, config = cache
     repo = managed(store, remote)
-    manager, session = session_for_clone(config, repo, store.base.parent / "missing-source")
+    manager, session = session_for_clone(
+        config, repo, store.base.parent / "missing-source"
+    )
     manager.config_loader.load_config()  # Finish any legacy migration before CLI output capture.
     idle(repo)
     store.prune()
