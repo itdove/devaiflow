@@ -2056,6 +2056,14 @@ managed workspace, release any remaining holders only through their supported
 owner/backend lifecycle after verifying no other clients use those workspaces, and
 then retry `daf open <session>`.
 
+When `daf open` refuses after an agent exits, the reported holder may be the
+agent's shell or a backend worker that inherited the clone cwd. The refusal now
+prints the verified holder PID, name, cwd, parent details, and conservative ownership
+classification. Treat these as diagnostics only: they identify what still needs to
+release the directory, but do not prove that killing the PID or stopping a service is
+safe. Move every terminal outside the managed workspace, release the holder through
+the supported owner/backend lifecycle, and retry the exact command shown by DAF.
+
 The following resource-release steps are needed for **directory cleanup**, not
 for owner-confirmed completion that preserves the checkout:
 

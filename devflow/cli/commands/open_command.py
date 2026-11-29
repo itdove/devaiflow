@@ -4533,10 +4533,28 @@ def _report_clone_in_use(session: Session, error: TemporaryDirectoryInUseError) 
         f"Cannot open session '{session.name}': {error}.\n"
         "The managed clone or worktree is in use or could not safely be checked; "
         "this is not a missing-clone recovery failure.\n"
-        "Exit the owning agent and move terminals outside the clone before retrying "
-        f"'daf open {session.name}'. Do not stop shared services or remove lock files.\n"
         "Workspace contents, session recovery metadata, and native identity were preserved."
     )
+    if error.holder is not None:
+        holder = error.holder
+        message += (
+            "\nVerified holder details (diagnostic only): "
+            f"PID {holder.get('pid', 'unavailable')}, "
+            f"name {holder.get('name') or 'unavailable'}, "
+            f"cwd {holder.get('cwd') or 'unavailable'}; "
+            f"parent PID {holder.get('parent_pid') or 'unavailable'}, "
+            f"name {holder.get('parent_name') or 'unavailable'}, "
+            f"cwd {holder.get('parent_cwd') or 'unavailable'}.\n"
+            f"Ownership classification: {holder.get('ownership', 'shared/unknown')} ("
+            f"{holder.get('ownership_reason', 'not established')}).\n"
+            "If the agent UI has exited, this remaining shell, parent, or backend worker "
+            "must release its cwd through the supported owner/backend lifecycle. "
+            "Move terminals outside the entire managed workspace first; do not kill the "
+            "reported PID, stop shared services, or remove lock files.\n"
+        )
+    else:
+        message += "\nNo verified holder was available; resolve the lock or inspection failure before retrying.\n"
+    message += f"Retry after release: daf open {session.name}."
     if console._json_override or is_json_mode():
         details: Dict[str, Any] = {
             "code": "SESSION_IN_USE",

@@ -1293,9 +1293,35 @@ def test_open_live_clone_refuses_before_metadata_options(clone_session, json_mod
         else:
             assert "Cannot open session" in result.output
             assert str(owner.pid) in result.output
+            normalized = " ".join(result.output.split())
+            assert "Verified holder details (diagnostic only)" in normalized
+            assert "Ownership classification" in normalized
+            assert "Move terminals outside" in normalized
+            assert "do not kill the reported PID" in normalized
+            assert f"Retry after release: daf open {session.name}" in normalized
         assert "CLONE_RECOVERY_FAILED" not in result.output
         assert loader.sessions_file.read_bytes() == original_index
         assert (clone / "work.txt").exists()
+
+
+def test_exited_agent_child_does_not_hide_remaining_shell_holder(clone_session):
+    """A shell that outlives an agent remains visible until it releases its cwd."""
+    _, _, session, clone = clone_session
+    code = (
+        "import subprocess, sys\n"
+        "child = subprocess.run([sys.executable, '-c', 'pass'], cwd='.')\n"
+        "assert child.returncode == 0\n"
+        "print('ready', flush=True)\n"
+        "sys.stdin.read()\n"
+    )
+    with _running_process(clone, code) as shell:
+        with pytest.raises(TemporaryDirectoryInUseError) as caught:
+            assert_temp_directory_unused(str(clone))
+        assert caught.value.holder["pid"] == shell.pid
+        assert caught.value.holder["cwd"] == str(clone)
+        assert session.active_conversation.temp_directory == str(clone)
+        assert (clone / "work.txt").read_text() == "preserve this work"
+    assert_temp_directory_unused(str(clone))
 
 
 @pytest.mark.parametrize("mode", ["single", "group", "all"])
