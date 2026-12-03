@@ -121,15 +121,23 @@ def _template_needs_fallback(template_content: str, filled_content: str) -> bool
         template_body = template_lines[start + 1:end]
         filled_body = filled_lines[filled_start + 1:filled_end]
 
-        if not _has_meaningful_section_content(template_body) and not _has_meaningful_section_content(filled_body):
+        template_checkboxes = re.findall(
+            r"^\s*[-*+]\s+\[[ xX]\]\s+(.+)$", "\n".join(template_body), re.MULTILINE
+        )
+        filled_text = "\n".join(filled_body)
+        has_checked_item = bool(re.search(r"^\s*[-*+]\s+\[[xX]\]", filled_text, re.MULTILINE))
+        has_explicit_status = bool(
+            re.search(r"(?i)not (?:verified|captured|required)|not applicable", filled_text)
+        )
+        if (
+            not _has_meaningful_section_content(template_body)
+            and not _has_meaningful_section_content(filled_body)
+            and not (template_checkboxes and (has_checked_item or has_explicit_status))
+        ):
             return True
 
-        template_checkboxes = re.findall(r"^\s*[-*+]\s+\[\s\]\s+(.+)$", "\n".join(template_body), re.MULTILINE)
         if template_checkboxes:
-            filled_text = "\n".join(filled_body)
             unchanged = all(label.strip() in filled_text for label in template_checkboxes)
-            has_checked_item = bool(re.search(r"^\s*[-*+]\s+\[[xX]\]", filled_text, re.MULTILINE))
-            has_explicit_status = bool(re.search(r"(?i)not (?:verified|captured|required)|not applicable", filled_text))
             if unchanged and not has_checked_item and not has_explicit_status:
                 return True
 
@@ -143,6 +151,7 @@ def _finalize_ai_template(
     git_context: dict,
     jira_url: Optional[str],
     agent_display_name: str,
+    ai_source: str,
 ) -> str:
     """Validate AI output and use the deterministic filler for skeletons."""
     filled_template = strip_code_fences(result)
@@ -155,6 +164,7 @@ def _finalize_ai_template(
             jira_url=jira_url,
             agent_display_name=agent_display_name,
         )
+    console.print(f"[dim]Template filled using AI ({ai_source})[/dim]")
     return filled_template
 
 
@@ -297,15 +307,20 @@ Generate the filled PR/MR description now:"""
         from devflow.agent import create_agent_client
         from devflow.agent.factory import resolve_agent_backend
         agent_backend = resolve_agent_backend(config=config, session=session)
-        agent = create_agent_client(agent_backend)
-        result = agent.generate_text(
-            prompt,
-            timeout=45,
-            display_name=display_name,
-            config=config,
-            model_provider_profile=model_profile,
-        )
-        if result:
+        agent = None
+        try:
+            agent = create_agent_client(agent_backend)
+            result = agent.generate_text(
+                prompt,
+                timeout=45,
+                display_name=display_name,
+                config=config,
+                model_provider_profile=model_profile,
+            )
+        except FileNotFoundError:
+            console.print("[dim]Agent CLI not found[/dim]")
+            result = None
+        if result and agent is not None:
             filled_template = _finalize_ai_template(
                 template_content,
                 result,
@@ -313,8 +328,8 @@ Generate the filled PR/MR description now:"""
                 git_context,
                 jira_url,
                 _agent_display,
+                agent.get_agent_name(),
             )
-            console.print(f"[dim]✓ Template filled using AI ({agent.get_agent_name()})[/dim]")
             return filled_template
 
         # Agent CLI failed: try Anthropic API
@@ -327,19 +342,9 @@ Generate the filled PR/MR description now:"""
             git_context,
             jira_url,
             _agent_display,
+            "Anthropic API",
         )
 
-    except FileNotFoundError:
-        console.print("[dim]Agent CLI not found, trying Anthropic API...[/dim]")
-        api_result = _fill_template_with_api(prompt, profile=model_profile)
-        return _finalize_ai_template(
-            template_content,
-            api_result,
-            session,
-            git_context,
-            jira_url,
-            _agent_display,
-        )
     except subprocess.TimeoutExpired:
         console.print("[yellow]⚠[/yellow] AI template filling timed out, using fallback")
         return _fill_template_fallback(template_content, session, git_context, jira_url=jira_url, agent_display_name=_agent_display)
@@ -391,7 +396,6 @@ def _fill_template_with_api(prompt: str, profile: Optional[dict] = None) -> str:
 
             filled_template = strip_code_fences(filled_template)
 
-            console.print("[dim]✓ Template filled using AI (Anthropic API)[/dim]")
             return filled_template
 
         raise RuntimeError("No content in API response")
@@ -437,7 +441,20 @@ def _fill_template_fallback(
         for line in str(git_context.get("commit_log") or "").splitlines()
         if line.strip()
     ]
-    context_text = " ".join([goal, issue_summary, issue_description, *commit_lines, *changed_files]).lower()
+
+    def semantic_text(text: str) -> str:
+        # Identifiers and paths are references, not evidence about change intent.
+        text = re.sub(
+            r"https?://\S+|\b[\w.-]+(?:[/\\][\w.-]+)+(?:#\d+)?|"
+            r"\b[\w.-]+\.[a-zA-Z][a-zA-Z0-9]*\b",
+            " ",
+            text,
+        )
+        text = re.sub(r"\b(?!CVE-)[A-Z][A-Z0-9]+-\d+\b|#\d+", " ", text)
+        return text.lower().strip(" :")
+
+    intent_text = "\n".join(semantic_text(text) for text in [goal, issue_summary, *commit_lines])
+    context_text = intent_text + "\n" + semantic_text(issue_description)
 
     if issue_key:
         filled = re.sub(
@@ -497,31 +514,102 @@ def _fill_template_fallback(
         for command, exit_code in commands
         if re.search(r"\b(pytest|unittest|npm\s+test|yarn\s+test|pnpm\s+test|cargo\s+test|go\s+test|mvn\s+test|gradle\s+test)\b", command, re.IGNORECASE)
     ]
-    tests_passed = bool(test_commands) and all(
-        exit_code == 0 for _, exit_code in test_commands
-    )
+    tests_passed = bool(test_commands) and all(exit_code == 0 for _, exit_code in test_commands)
 
-    security_change = bool(
-        re.search(r"security|vulnerab|exploit|cve|threat|credential|secret|permission|detection", context_text)
+    security_context = re.sub(
+        r"\b(?:non[- ]security|no security (?:impact|behavior change)|"
+        r"does not affect security(?: behavior)?|not a security change)\b",
+        "",
+        context_text,
     )
+    security_change = bool(
+        re.search(
+            r"\b(?:security|vulnerabilit(?:y|ies)|exploits?|cve(?:-\d+)*|threats?|"
+            r"credentials?|secrets?|permissions?|authentication|authorization)\b",
+            security_context,
+        )
+    )
+    category_aliases = {
+        "Bug fix": ("bug fix", "bugfix", "fix", "bug"),
+        "New feature": ("new feature", "feature", "enhancement"),
+        "Security fix or detection change": (
+            "security fix or detection change",
+            "security fix",
+            "security change",
+            "security",
+        ),
+        "Documentation or workflow change": (
+            "documentation or workflow change",
+            "documentation",
+            "docs",
+            "workflow change",
+        ),
+        "Refactoring or maintenance": (
+            "refactoring or maintenance",
+            "refactoring",
+            "refactor",
+            "maintenance",
+        ),
+    }
+    conventional_types = {
+        "feat": "New feature",
+        "fix": "Bug fix",
+        "docs": "Documentation or workflow change",
+        "ci": "Documentation or workflow change",
+        "build": "Documentation or workflow change",
+        "refactor": "Refactoring or maintenance",
+        "chore": "Refactoring or maintenance",
+        "perf": "Refactoring or maintenance",
+        "style": "Refactoring or maintenance",
+    }
+    explicit_types = {
+        conventional_types[match.group(1)]
+        for match in re.finditer(
+            r"(?m)^(?:[0-9a-f]{7,40}\s+)?(feat|fix|docs|ci|build|refactor|chore|perf|style)"
+            r"(?:\([^)]*\))?!?:",
+            intent_text,
+        )
+    }
+    change_type = None
     if security_change:
         security_detail = "Security behavior is implicated by the session context; review the threat and user-visible impact before merging."
         change_type = "Security fix or detection change"
-    elif re.search(r"documentation|docs?|readme|workflow", context_text):
-        security_detail = "No security behavior change was identified from the session context."
-        change_type = "Documentation or workflow change"
-    elif re.search(r"bug|fix|defect|regression|error|failure|broken|repair", context_text):
-        security_detail = "No security behavior change was identified from the session context."
-        change_type = "Bug fix"
-    elif re.search(r"refactor|maintenance|cleanup", context_text):
-        security_detail = "No security behavior change was identified from the session context."
-        change_type = "Refactoring or maintenance"
     else:
         security_detail = "No security behavior change was identified from the session context."
-        change_type = "New feature"
+        if explicit_types:
+            if len(explicit_types) == 1:
+                change_type = explicit_types.pop()
+        else:
+            patterns = {
+                "New feature": r"\b(?:features?|enhancements?|add|introduce|implement|enable)\b",
+                "Bug fix": r"\b(?:bugs?|fix(?:es|ed)?|defects?|regressions?|broken|repair)\b",
+                "Documentation or workflow change": r"\b(?:documentation|docs?|readme|workflows?)\b",
+                "Refactoring or maintenance": r"\b(?:refactor(?:ing)?|maintenance|cleanup)\b",
+            }
+            candidates = {
+                category
+                for category, pattern in patterns.items()
+                if re.search(pattern, intent_text)
+            }
+            if len(candidates) == 1:
+                change_type = candidates.pop()
 
-    security_keywords = ("security", "affects", "threat", "protection", "behavior", "impact")
-    no_security_keywords = ("no security", "no impact", "unaffected", "none")
+    security_aliases = {
+        "impact": (
+            "this change affects security behavior",
+            "affects security behavior",
+            "this change has security impact",
+            "security behavior change",
+        ),
+        "no impact": (
+            "this change has no security impact",
+            "no security impact",
+            "no impact",
+            "this change does not affect security behavior",
+            "security is unaffected",
+            "none",
+        ),
+    }
 
     lines = filled.splitlines()
 
@@ -540,17 +628,48 @@ def _fill_template_fallback(
                 matches.append((index, match.group(3).strip(), match))
         return matches
 
-    def select_checkbox(body: List[str], keywords: Tuple[str, ...]) -> List[str]:
-        matches = checkbox_lines(body)
-        if not matches or any(match.group(2).lower() == "x" for _, _, match in matches):
-            return body
-        selected = next(
-            (index for index, label, _ in matches if any(keyword in label.lower() for keyword in keywords)),
-            matches[0][0],
+    def checkbox_category(label: str, aliases: dict[str, tuple[str, ...]]) -> str | None:
+        parts = re.split(r"[;(]", label, maxsplit=1)
+        if len(parts) > 1:
+            explanation = " ".join(re.sub(r"[^a-z0-9]+", " ", parts[1].lower()).split())
+            if re.match(r"(?:or|and|either|alternatively|not|no)\b", explanation) or any(
+                explanation in names for names in aliases.values()
+            ):
+                return None
+        label = parts[0]
+        normalized = " ".join(re.sub(r"[^a-z0-9]+", " ", label.lower()).split())
+        return next(
+            (category for category, names in aliases.items() if normalized in names),
+            None,
         )
-        match = checkbox_re.match(body[selected])
-        if match:
-            body[selected] = f"{match.group(1)}[x]{match.group(3)}"
+
+    def select_checkbox(
+        body: list[str],
+        category: str | None,
+        aliases: dict[str, tuple[str, ...]],
+        unresolved: str,
+    ) -> list[str]:
+        matches = checkbox_lines(body)
+        if not matches:
+            return body
+        checked = [
+            checkbox_category(label, aliases)
+            for _, label, match in matches
+            if match.group(2).lower() == "x"
+        ]
+        if checked:
+            return (
+                body if category is not None and checked == [category] else body + ["", unresolved]
+            )
+        candidates = [
+            (index, match)
+            for index, label, match in matches
+            if category is not None and checkbox_category(label, aliases) == category
+        ]
+        if len(candidates) != 1:
+            return body + ["", unresolved]
+        selected, match = candidates[0]
+        body[selected] = f"{match.group(1)}[x]{match.group(3)}"
         return body
 
     def annotate_checkbox(body: List[str], index: int, match, note: str) -> None:
@@ -567,26 +686,41 @@ def _fill_template_fallback(
         if _has_meaningful_section_content(body):
             return body
         attribution_lines = [
-            line for line in body
-            if re.match(r"(?i)^\s*(?:Assisted-by|Co-Authored-By)\s*:", line)
+            line for line in body if re.match(r"(?i)^\s*(?:Assisted-by|Co-Authored-By)\s*:", line)
         ]
         return description_lines + ([""] + attribution_lines if attribution_lines else [])
 
     def update_change_type(body: List[str], _title: str) -> List[str]:
+        unresolved = "Change classification is unresolved; review the evidence and select the appropriate option."
         if checkbox_lines(body):
-            return select_checkbox(body, tuple(change_type.lower().split()))
-        return body if _has_meaningful_section_content(body) else [f"Change classification: {change_type}"]
+            return select_checkbox(body, change_type, category_aliases, unresolved)
+        return (
+            body
+            if _has_meaningful_section_content(body)
+            else [f"Change classification: {change_type}" if change_type else unresolved]
+        )
 
     def update_security(body: List[str], _title: str) -> List[str]:
+        unresolved = "Security-impact assessment is unresolved; review the evidence and existing selections before merging."
         matches = checkbox_lines(body)
         if matches:
-            if not any(match.group(2).lower() == "x" for _, _, match in matches):
-                keywords = security_keywords if security_change else no_security_keywords
-                body = select_checkbox(body, keywords)
+            expected = "impact" if security_change else "no impact" if change_type else None
+            body = select_checkbox(body, expected, security_aliases, unresolved)
+            selected = [
+                checkbox_category(label, security_aliases)
+                for _, label, match in checkbox_lines(body)
+                if match.group(2).lower() == "x"
+            ]
+            if expected is None or selected != [expected]:
+                return body if unresolved in body else body + ["", unresolved]
             if not _has_meaningful_section_content(body):
                 body.extend(["", security_detail])
             return body
-        return body if _has_meaningful_section_content(body) else [security_detail]
+        return (
+            body
+            if _has_meaningful_section_content(body)
+            else [security_detail if change_type else unresolved]
+        )
 
     def update_testing(body: List[str], _title: str) -> List[str]:
         if any(re.match(r"^\s*\d+\.\s+(?:Pull down the PR|\.\.\.)\s*$", line, re.IGNORECASE) for line in body):

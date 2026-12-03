@@ -1550,6 +1550,20 @@ Templates are automatically discovered in this priority order:
 3. User-configured URL in `config.json` (for testing)
 4. Default built-in template
 
+**PR Template Filling:**
+
+DAF validates AI-generated descriptions against the discovered template. Completed
+checkbox-only sections are valid without extra prose. Failed, timed-out, or incomplete
+AI output uses deterministic filling, and completion messages identify that replacement
+instead of reporting AI success.
+
+Fallback classification uses change intent and conventional commit types, not repository
+identifiers, URLs, or changed paths. It matches normalized category labels and explicit
+aliases rather than shared words such as `fix`. Unknown or ambiguous evidence/options
+remain unchecked with an unresolved assessment. Existing selections are preserved;
+conflicting security selections are flagged for review. Security-impact options and
+generated explanations stay consistent rather than selecting both impact and no impact.
+
 Manual configuration (optional, for testing):
 ```bash
 # Edit ~/.daf-sessions/config.json:

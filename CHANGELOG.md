@@ -48,6 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - All internal references updated from `daf upgrade` to `daf skills`
 
 ### Fixed
+- **Classify fallback PR/MR descriptions without checkbox collisions** (#716)
+  - Excludes repository identifiers, URLs, and changed paths from change-intent evidence
+  - Matches explicit category aliases independently of checkbox order and leaves unknown or ambiguous choices unresolved
+  - Keeps security-impact selections and generated explanations consistent while preserving existing selections
+  - Accepts completed checkbox-only AI sections and reports deterministic replacement instead of AI success
 - **Allow explicit Git operations in `daf open`/`daf new` sessions** (#695)
   - Permits user-requested staging, commits, fetch/sync, and pushes on the active feature branch
   - Keeps DAF lifecycle and metadata commands outside active agent sessions

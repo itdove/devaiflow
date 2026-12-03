@@ -403,6 +403,13 @@ Assisted-by: <actual AI assistant>
 
 **GitLab addition:** Add `Jira Issue: https://jira.example.com/browse/PROJ-XXXXX` at the top if using JIRA.
 
+During `daf complete` outside the agent session, DAF accepts completed checkbox-only
+template sections. Failed or incomplete AI filling uses a reported deterministic
+fallback. Classification excludes repository identifiers, URLs, and changed paths;
+unknown or ambiguous categories remain unchecked with an unresolved assessment.
+Existing checkmarks are preserved, and conflicting security-impact selections require
+review rather than an automatic no-impact claim.
+
 ## GitHub/GitLab vs JIRA
 
 **Key differences:**
