@@ -1893,6 +1893,8 @@ class Session(BaseModel):
     - Preserves non-status labels and keeps automatic, non-interactive, and no-update workflows compatible
     - Adds GitHub/GitLab selection, skip, label-preservation, and project-status regression coverage
 
+- Completed issue #716: PR/MR fallback classification excludes reference identifiers and paths, uses explicit category aliases, preserves intentional checkmarks, and reports unresolved/conflicting assessments. Completed checkbox-only AI sections are accepted; deterministic replacement is not reported as AI success.
+
 ## Release Management
 
 ### Overview

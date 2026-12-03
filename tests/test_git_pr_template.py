@@ -672,7 +672,7 @@ Assisted-by: <name of code assistant>
 3. ...
 """
         session = Mock()
-        session.issue_key = "itdove/ai-guardian#860"
+        session.issue_key = "owner/project#860"
         session.issue_tracker = "github"
         session.goal = "Add path-file parameter types"
 
@@ -688,7 +688,7 @@ Assisted-by: <name of code assistant>
             result = _fill_template_fallback(template, session, git_context)
 
             # Should replace Jira Issue link with GitHub URL
-            assert "https://github.com/itdove/ai-guardian/issues/860" in result
+            assert "https://github.com/owner/project/issues/860" in result
             # Should replace Assisted-by placeholder
             assert "Assisted-by: Claude" in result
             assert "<name of code assistant>" not in result
@@ -981,3 +981,399 @@ class TestBackendDetectionInTemplates:
 
         assert "https://github.com/owner/repo/issues/77" in result
         assert "jira.example.com" not in result
+
+
+@pytest.fixture
+def classification_session(mock_session):
+    """Isolate classification evidence from identifiers and mock attributes."""
+    mock_session.issue_key = "ProductSecurity/project#42"
+    mock_session.issue_tracker = "github"
+    mock_session.issue_metadata = {}
+    mock_session.model_profile = None
+    mock_session.active_conversation = None
+    return mock_session
+
+
+class TestPrClassification:
+    """Regression coverage for evidence-based, order-independent selections."""
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize(
+        "goal,commit,expected",
+        [
+            (
+                "feat: add Resources submenu",
+                "feat(tray): add Resources menu",
+                "New feature",
+            ),
+            (
+                "[Feature] Add publishing support",
+                "feat: publish documents",
+                "New feature",
+            ),
+            ("Fix broken parsing", "fix(parser): handle malformed input", "Bug fix"),
+            (
+                "Update documentation",
+                "docs: explain configuration",
+                "Documentation or workflow change",
+            ),
+            (
+                "Update build workflow",
+                "ci: update test matrix",
+                "Documentation or workflow change",
+            ),
+            (
+                "Refactor the renderer",
+                "refactor: simplify rendering",
+                "Refactoring or maintenance",
+            ),
+            (
+                "Maintain dependencies",
+                "chore: update dependencies",
+                "Refactoring or maintenance",
+            ),
+            (
+                "Fix credential exposure",
+                "fix: redact secrets",
+                "Security fix or detection change",
+            ),
+            (
+                "Add permission validation",
+                "feat: restrict access",
+                "Security fix or detection change",
+            ),
+            (
+                "Add security detection",
+                "feat: detect vulnerabilities",
+                "Security fix or detection change",
+            ),
+            (
+                "Add prefix and suffix support",
+                "feat: add prefix options",
+                "New feature",
+            ),
+            ("Add error reporting feature", "feat: add error reports", "New feature"),
+            ("Add workflow editor", "feat: add workflow editor", "New feature"),
+            ("Add a non-security feature", "feat: add menu", "New feature"),
+            ("Add menu; no security impact", "feat: add menu", "New feature"),
+            (
+                "Fix CVE-2026-12345",
+                "fix: address CVE-2026-12345",
+                "Security fix or detection change",
+            ),
+        ],
+    )
+    def test_supported_categories(
+        self,
+        structured_template,
+        classification_session,
+        goal,
+        commit,
+        expected,
+        reverse,
+    ):
+        """Whole category labels must not collide through shared words."""
+        classification_session.goal = f"ProductSecurity/project#42: {goal}"
+        if reverse:
+            labels = [
+                "Bug fix",
+                "New feature",
+                "Security fix or detection change",
+                "Documentation or workflow change",
+                "Refactoring or maintenance",
+            ]
+            original = "\n".join(f"- [ ] {label}" for label in labels)
+            structured_template = structured_template.replace(
+                original, "\n".join(f"- [ ] {label}" for label in reversed(labels))
+            )
+            structured_template = structured_template.replace(
+                "- [ ] This change has no security impact.\n"
+                "- [ ] This change affects security behavior; describe the impact below.",
+                "- [ ] This change affects security behavior; describe the impact below.\n"
+                "- [ ] This change has no security impact.",
+            )
+
+        result = _fill_template_fallback(
+            structured_template,
+            classification_session,
+            {"commit_log": commit, "changed_files": ["docs/security/fix.py"]},
+            jira_url="",
+        )
+
+        category = result.split("## Type of change\n", 1)[1].split("## Security impact", 1)[0]
+        assert f"- [x] {expected}" in category
+        assert category.count("[x]") == 1
+        security = result.split("## Security impact\n", 1)[1].split("## Testing", 1)[0]
+        if expected == "Security fix or detection change":
+            assert "- [x] This change affects security behavior" in security
+            assert "- [ ] This change has no security impact." in security
+            assert "Security behavior is implicated" in security
+        else:
+            assert "- [x] This change has no security impact." in security
+            assert "Security behavior is implicated" not in security
+
+    @pytest.mark.parametrize(
+        "goal",
+        [
+            "security/project#42: Add Resources submenu",
+            "ProductSecurity/project#42: Add Resources submenu",
+            "Add Resources submenu https://security.example.com/fix/workflow",
+            "Add Resources submenu (security/project)",
+            "feat: add SECURITY.md",
+            "feat: add credential.py",
+            "feat: add C:\\security\\menu.py",
+        ],
+    )
+    def test_identifiers_and_urls_are_not_evidence(
+        self, classification_session, structured_template, goal
+    ):
+        """Repository names, URLs, and changed paths cannot classify a feature."""
+        classification_session.goal = goal
+        classification_session.issue_metadata = {
+            "summary": "Add Resources submenu",
+            "description": "See https://security.example.com/bug/workflow for context.",
+        }
+        result = _fill_template_fallback(
+            structured_template,
+            classification_session,
+            {"changed_files": ["security/fixes/workflow.py", "docs/README.md"]},
+            jira_url="",
+        )
+        assert "- [x] New feature" in result
+        assert "- [x] Bug fix" not in result
+        assert "- [x] This change has no security impact." in result
+
+    @pytest.mark.parametrize(
+        "goal",
+        [
+            "Adjust prefix and suffix",
+            "Update behavior",
+            "",
+            "Fix and refactor rendering",
+        ],
+    )
+    def test_insufficient_or_ambiguous_evidence_is_unresolved(self, classification_session, goal):
+        """Unclear intent must not default to a feature or the first checkbox."""
+        classification_session.goal = goal
+        template = "## Type of change\n- [ ] Bug fix\n- [ ] New feature\n- [ ] Refactoring or maintenance\n"
+        result = _fill_template_fallback(template, classification_session, {}, jira_url="")
+        assert "[x]" not in result
+        assert "classification is unresolved" in result
+
+    @pytest.mark.parametrize(
+        "labels",
+        [
+            ["Option A", "Option B"],
+            ["Bug fix or new feature", "Other"],
+            ["New feature", "Feature"],
+            ["New feature (or bug fix)", "Other"],
+            ["New feature (Bug fix)", "Other"],
+            ["New feature; or bug fix", "Other"],
+        ],
+    )
+    def test_unknown_or_ambiguous_labels_are_unresolved(self, classification_session, labels):
+        """No option is selected when labels have no unique category match."""
+        classification_session.goal = "feat: add Resources menu"
+        template = "## Type of change\n" + "\n".join(f"- [ ] {label}" for label in labels)
+        result = _fill_template_fallback(template, classification_session, {}, jira_url="")
+        assert "[x]" not in result
+        assert "classification is unresolved" in result
+
+    @pytest.mark.parametrize(
+        "goal,label",
+        [
+            ("fix: correct parsing", "**Bug fix** (corrects existing behavior)"),
+            ("feat: add menu", "Enhancement"),
+            ("docs: update guide", "Documentation"),
+            ("refactor: simplify renderer", "Maintenance"),
+            ("fix: prevent credential exposure", "Security fix"),
+        ],
+    )
+    def test_explicit_category_aliases(self, classification_session, goal, label):
+        """Known aliases and ordinary Markdown formatting remain supported."""
+        classification_session.goal = goal
+        template = f"## Type of change\n- [ ] Other\n- [ ] {label}\n"
+        result = _fill_template_fallback(template, classification_session, {}, jira_url="")
+        assert f"- [x] {label}" in result
+        assert "- [x] Other" not in result
+
+    def test_intentional_selections_are_preserved(
+        self, classification_session, structured_template
+    ):
+        """Fallback preserves existing selections even when inferred intent differs."""
+        classification_session.goal = "feat: add menu"
+        template = structured_template.replace("- [ ] Bug fix", "- [x] Bug fix")
+        result = _fill_template_fallback(template, classification_session, {}, jira_url="")
+        assert "- [x] Bug fix" in result
+        assert "- [ ] New feature" in result
+        assert "classification is unresolved" in result
+
+    def test_conflicting_preselections_require_review(self, classification_session):
+        """Conflicting checkmarks are preserved but cannot pass as a resolved choice."""
+        classification_session.goal = "feat: add menu"
+        template = "## Type of change\n- [x] Bug fix\n- [x] New feature\n"
+        result = _fill_template_fallback(template, classification_session, {}, jira_url="")
+        assert result.count("[x]") == 2
+        assert "classification is unresolved" in result
+
+    @pytest.mark.parametrize("preselected", [False, True])
+    def test_security_uncertainty_does_not_claim_no_impact(
+        self, classification_session, preselected
+    ):
+        """Unknown labels and conflicting existing choices need explicit review."""
+        classification_session.goal = "fix: prevent credential exposure"
+        label = "This change has no security impact." if preselected else "Option A"
+        mark = "x" if preselected else " "
+        template = f"## Security impact\n- [{mark}] {label}\n- [ ] Other\n"
+        result = _fill_template_fallback(template, classification_session, {}, jira_url="")
+        assert f"- [{mark}] {label}" in result
+        assert "Security-impact assessment is unresolved" in result
+        assert "No security behavior change" not in result
+
+    def test_unknown_evidence_leaves_security_unresolved(self, classification_session):
+        """Absence of any classifiable context does not establish no impact."""
+        classification_session.goal = ""
+        template = (
+            "## Security impact\n- [ ] This change has no security impact.\n"
+            "- [ ] This change affects security behavior; describe the impact below.\n"
+        )
+        result = _fill_template_fallback(template, classification_session, {}, jira_url="")
+        assert "[x]" not in result
+        assert "Security-impact assessment is unresolved" in result
+
+    @pytest.mark.parametrize("body", ["", "- [x] Option A\n- [ ] Other"])
+    def test_unknown_security_assessment_never_claims_no_impact(self, classification_session, body):
+        """Unknown checked labels and prose-only sections remain explicitly unresolved."""
+        classification_session.goal = ""
+        result = _fill_template_fallback(
+            f"## Security impact\n{body}", classification_session, {}, jira_url=""
+        )
+        assert "Security-impact assessment is unresolved" in result
+        assert "No security behavior change" not in result
+        if body:
+            assert "- [x] Option A" in result
+
+
+class TestCheckboxOnlyAiOutput:
+    """Checkbox selections count as completion, not empty template guidance."""
+
+    @pytest.mark.parametrize("status", ["- [x] New feature", "Not applicable", "Not verified"])
+    def test_completed_checkbox_section_is_accepted(self, status):
+        """A checked item or explicit status can complete a checkbox-only section."""
+        template = (
+            "## Description\n<!-- Describe -->\n## Type of change\n- [ ] Bug fix\n- [ ] New feature"
+        )
+        response = f"## Description\nAdds a menu.\n## Type of change\n{status}"
+        assert not _template_needs_fallback(template, response)
+
+    def test_unselected_checkbox_section_still_needs_fallback(self):
+        """Accepting selected options must not accept unchanged defaults."""
+        template = "## Type of change\n- [ ] Bug fix\n- [ ] New feature"
+        assert _template_needs_fallback(template, template)
+
+    @pytest.mark.parametrize("mark", ["x", "X"])
+    def test_preselected_checkbox_template_is_accepted(self, mark):
+        """Existing selections can complete checkbox-only sections too."""
+        template = f"## Description\n<!-- Describe -->\n## Type of change\n- [{mark}] New feature"
+        response = template.replace("<!-- Describe -->", "Adds a menu.")
+        assert not _template_needs_fallback(template, response)
+
+    @pytest.mark.parametrize("source", ["agent", "api"])
+    @pytest.mark.parametrize("complete", [False, True])
+    def test_structured_ai_output_and_messages(
+        self,
+        classification_session,
+        structured_template,
+        tmp_path,
+        capsys,
+        source,
+        complete,
+    ):
+        """Only accepted AI output gets an AI-success message, on either route."""
+        classification_session.goal = "feat: add Resources menu"
+        response = """## Description
+Adds a Resources menu.
+## Related issue (if applicable)
+Closes owner/project#42
+## Type of change
+- [ ] Bug fix
+- [x] New feature
+- [ ] Security fix or detection change
+- [ ] Documentation or workflow change
+- [ ] Refactoring or maintenance
+## Security impact
+- [x] This change has no security impact.
+- [ ] This change affects security behavior; describe the impact below.
+## Testing
+Not verified.
+## Commands run
+Not captured.
+## Checklist
+Not verified.
+Assisted-by: Claude
+"""
+        if not complete:
+            response = structured_template
+        with (
+            patch("devflow.git.pr_template.ConfigLoader") as loader,
+            patch("devflow.agent.create_agent_client") as create,
+            patch("devflow.git.pr_template._fill_template_with_api", return_value=response),
+        ):
+            loader.return_value.config_file.exists.return_value = False
+            create.return_value.generate_text.return_value = response if source == "agent" else None
+            create.return_value.get_agent_name.return_value = "Claude"
+            result = fill_pr_template_with_ai(
+                structured_template, classification_session, tmp_path, {}
+            )
+        output = capsys.readouterr().out
+        assert "- [x] New feature" in result
+        if complete:
+            assert result == response.strip()
+            assert "Template filled using AI" in output
+            assert "deterministic" not in output
+        else:
+            assert "deterministic" in output
+            assert "Template filled using AI" not in output
+
+    @pytest.mark.parametrize(
+        "failure", ["incomplete", "error", "timeout", "api_error", "missing_agent"]
+    )
+    @pytest.mark.parametrize("security", [False, True])
+    def test_feature_and_security_classification_through_fallback_routes(
+        self, classification_session, structured_template, tmp_path, failure, security
+    ):
+        """All failed/incomplete AI routes use the same correct classification."""
+        goal = "Add permission validation" if security else "Add Resources menu"
+        classification_session.goal = f"ProductSecurity/project#42: {goal}"
+        with (
+            patch("devflow.git.pr_template.ConfigLoader") as loader,
+            patch("devflow.agent.create_agent_client") as create,
+            patch(
+                "devflow.git.pr_template._fill_template_with_api",
+                side_effect=RuntimeError("API unavailable"),
+            ),
+        ):
+            loader.return_value.config_file.exists.return_value = False
+            agent = create.return_value
+            if failure == "error":
+                agent.generate_text.side_effect = RuntimeError("Unavailable")
+            elif failure == "timeout":
+                agent.generate_text.side_effect = subprocess.TimeoutExpired("agent", 45)
+            elif failure == "missing_agent":
+                agent.generate_text.side_effect = FileNotFoundError("Unavailable")
+            else:
+                agent.generate_text.return_value = (
+                    structured_template if failure == "incomplete" else None
+                )
+            result = fill_pr_template_with_ai(
+                structured_template,
+                classification_session,
+                tmp_path,
+                {"commit_log": f"feat: {goal}", "changed_files": ["src/tray.py"]},
+            )
+        expected = "Security fix or detection change" if security else "New feature"
+        assert f"- [x] {expected}" in result
+        assert "- [x] Bug fix" not in result
+        if security:
+            assert "- [x] This change has no security impact." not in result
+            assert "- [x] This change affects security behavior" in result
