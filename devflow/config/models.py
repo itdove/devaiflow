@@ -758,6 +758,24 @@ class WorkSession(BaseModel):
     duration: Optional[str] = None
     user: Optional[str] = None  # Username of person who worked on this session
 
+    def close(self, end: Optional[datetime] = None) -> None:
+        """Close the interval and persist its human-readable duration.
+
+        Keeping this calculation on the model ensures every exit path (agent
+        shutdown, signal handling, and manual pause) records the same data.
+
+        Args:
+            end: End timestamp to use. Defaults to the current local time.
+        """
+        if self.end is not None:
+            return
+
+        self.end = end or datetime.now()
+        duration_seconds = max(0.0, (self.end - self.start).total_seconds())
+        hours = int(duration_seconds // 3600)
+        minutes = int((duration_seconds % 3600) // 60)
+        self.duration = f"{hours}h {minutes}m"
+
     def duration_seconds(self) -> float:
         """Calculate duration in seconds."""
         if self.end is None:

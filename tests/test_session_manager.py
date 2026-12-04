@@ -354,6 +354,31 @@ def test_end_work_session(temp_daf_home):
 
     assert session.time_tracking_state == "paused"
     assert session.work_sessions[0].end is not None
+    assert session.work_sessions[0].duration is not None
+
+
+def test_end_work_session_persists_paused_status_with_duration(temp_daf_home):
+    """Agent exit cleanup closes tracking and status in one persisted update."""
+    config_loader = ConfigLoader()
+    session_manager = SessionManager(config_loader)
+    session = session_manager.create_session(
+        name="exit-cleanup",
+        goal="Test agent exit cleanup",
+        working_directory="test-dir",
+        project_path="/path",
+        ai_agent_session_id="uuid-exit-cleanup",
+    )
+    session_manager.start_work_session(session.name)
+
+    updated = session_manager.end_work_session(session.name, status="paused")
+    fresh_session = SessionManager(config_loader).get_session(session.name)
+
+    assert updated is not None
+    assert fresh_session is not None
+    assert fresh_session.status == "paused"
+    assert fresh_session.time_tracking_state == "paused"
+    assert fresh_session.work_sessions[-1].end is not None
+    assert fresh_session.work_sessions[-1].duration is not None
 
 
 def test_multiple_work_sessions(temp_daf_home):

@@ -102,25 +102,18 @@ def _cleanup_on_signal(signum, frame):
             # If we found the session (renamed or not), update its status
             session_to_update = current_session if current_session else _cleanup_session
 
-            # Update session status to paused
-            # CRITICAL: Explicitly set status before calling update_session
-            session_to_update.status = "paused"
-
-            # Log the update for debugging
+            # Persist the paused status and close the work interval together.
+            # This prevents a successful status write from leaving an open
+            # interval when signal cleanup is interrupted.
             _log_error(f"Signal handler: Updating session {session_to_update.name} to paused status")
-
-            # Update session (this now includes explicit fsync to prevent data loss)
-            _cleanup_session_manager.update_session(session_to_update)
-
-            # Verify the update was persisted (for debugging intermittent issues)
-            _log_error(f"Signal handler: Session update completed for {session_to_update.name}")
-
-            # End work session
             try:
-                _cleanup_session_manager.end_work_session(actual_identifier)
+                _cleanup_session_manager.end_work_session(actual_identifier, status="paused")
             except ValueError as e:
                 # Session name or ID mismatch - log but continue cleanup
                 console.print(f"[yellow]⚠[/yellow] Could not end work session: {e}")
+
+            # Verify the update was persisted (for debugging intermittent issues)
+            _log_error(f"Signal handler: Session update completed for {session_to_update.name}")
 
             console.print(f"[dim]Resume anytime with: daf open {session_to_update.name}[/dim]")
 
@@ -183,6 +176,10 @@ def setup_signal_handlers(
     # Register signal handlers
     signal.signal(signal.SIGINT, _cleanup_on_signal)
     signal.signal(signal.SIGTERM, _cleanup_on_signal)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, _cleanup_on_signal)
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, _cleanup_on_signal)  # type: ignore[attr-defined]
 
 
 def is_cleanup_done() -> bool:

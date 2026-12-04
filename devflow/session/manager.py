@@ -335,27 +335,42 @@ class SessionManager:
 
         self.update_session(session)
 
-    def end_work_session(self, identifier: str) -> None:
-        """End the current work session.
+    def end_work_session(self, identifier: str, status: Optional[str] = None) -> Optional[Session]:
+        """End open work intervals and persist their duration.
 
         Smart lookup: tries session name first, then issue key.
 
         Args:
             identifier: Session name or issue tracker key
+            status: Optional session status to persist atomically with the
+                tracking update. Agent exit paths use ``"paused"`` so a
+                status write cannot succeed while the work interval remains
+                open.
+
+        Returns:
+            The updated session, or ``None`` when no interval was open and no
+            status update was requested.
         """
         session = self.get_session(identifier)
         if not session:
             raise ValueError(f"Session {identifier} not found")
 
-        if session.work_sessions and session.work_sessions[-1].end is None:
-            work_session = session.work_sessions[-1]
-            work_session.end = datetime.now()
-            duration = work_session.end - work_session.start
-            hours = int(duration.total_seconds() // 3600)
-            minutes = int((duration.total_seconds() % 3600) // 60)
-            work_session.duration = f"{hours}h {minutes}m"
+        had_open_interval = False
+        for work_session in session.work_sessions:
+            if work_session.end is None:
+                work_session.close()
+                had_open_interval = True
+
+        status_changed = status is not None and session.status != status
+        if status is not None:
+            session.status = status
+
+        state_changed = session.time_tracking_state != "paused"
+        if had_open_interval or status_changed or state_changed:
             session.time_tracking_state = "paused"
             self.update_session(session)
+
+        return session if had_open_interval or status_changed or state_changed else None
 
     def add_note(self, identifier: str, note: str) -> None:
         """Add a note to a session.

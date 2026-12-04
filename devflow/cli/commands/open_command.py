@@ -1656,15 +1656,16 @@ def open_session(
         session.status = "in_progress"
         session_manager.start_work_session(identifier)
 
+        # Install cleanup before any further fallible setup work.
+        setup_signal_handlers(session, session_manager, identifier, config)
+
         # Display context banner.
         jira_url = config.jira.url if config and config.jira else None
         _display_resume_banner(session, jira_url)
 
-        # Set up signal handlers for cleanup.
-        setup_signal_handlers(session, session_manager, identifier, config)
-
         # Note: daf-workflow skill is auto-loaded, no validation needed.
         if active_conv and not _validate_context_files(session, config_loader):
+            session_manager.end_work_session(identifier, status="paused")
             return
 
         # Display which model provider is being used
@@ -1806,12 +1807,14 @@ def open_session(
                 if not is_cleanup_done() and not launch_failed:
                     console.print(f"\n[green]✓[/green] {_display_agent_name} session completed")
 
-                    # Update session status to paused
-                    current_session.status = "paused"
-                    session_manager.update_session(current_session)
-
-                    # Auto-pause: End work session when Claude Code closes
-                    session_manager.end_work_session(current_session.name)
+                    # Persist paused status and close the work interval
+                    # together so exit tracking cannot be left half-written.
+                    current_session = (
+                        session_manager.end_work_session(
+                            current_session.name, status="paused"
+                        )
+                        or current_session
+                    )
 
                     console.print(f"[dim]Resume anytime with: daf open {current_session.name}[/dim]")
 
@@ -2104,12 +2107,14 @@ def open_session(
                 if not is_cleanup_done() and not resume_launch_failed:
                     console.print(f"\n[green]✓[/green] {_display_agent_name} session completed")
 
-                    # Update session status to paused
-                    current_session.status = "paused"
-                    session_manager.update_session(current_session)
-
-                    # Auto-pause: End work session when Claude Code closes
-                    session_manager.end_work_session(current_session.name)
+                    # Persist paused status and close the work interval
+                    # together so exit tracking cannot be left half-written.
+                    current_session = (
+                        session_manager.end_work_session(
+                            current_session.name, status="paused"
+                        )
+                        or current_session
+                    )
 
                     console.print(f"[dim]Resume anytime with: daf open {current_session.name}[/dim]")
 
@@ -2156,12 +2161,11 @@ def open_session(
         session_manager.index = session_manager.config_loader.load_sessions()
         current_session = session_manager.get_session(session.name)
         if current_session:
-            current_session.status = "paused"
-            session_manager.update_session(current_session)
+            session_manager.end_work_session(current_session.name, status="paused")
 
         # Auto-pause: End work session even if agent launch failed
         try:
-            session_manager.end_work_session(identifier)
+            session_manager.end_work_session(identifier, status="paused")
         except Exception:
             # Silently ignore if work session wasn't started
             pass

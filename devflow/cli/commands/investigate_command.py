@@ -775,6 +775,9 @@ def create_investigation_session(
     # Start time tracking
     session_manager.start_work_session(name)
 
+    # Install cleanup before any further fallible setup work.
+    setup_signal_handlers(session, session_manager, name, config)
+
     session_manager.update_session(session)
 
     # Build initial prompt with investigation-only constraints
@@ -793,10 +796,8 @@ def create_investigation_session(
 
     # Note: daf-workflow skill is auto-loaded, no validation needed
     if not validate_daf_agents_md(session, config_loader):
+        session_manager.end_work_session(name, status="paused")
         return
-
-    # Set up signal handlers for cleanup (using unified utility)
-    setup_signal_handlers(session, session_manager, name, config)
 
     # Get active model provider profile
     from devflow.utils.model_provider import get_active_profile, build_env_from_profile, get_profile_display_name, apply_model_override
@@ -896,7 +897,7 @@ def create_investigation_session(
 
             # End work session
             try:
-                session_manager.end_work_session(actual_name)
+                session_manager.end_work_session(actual_name, status="paused")
             except ValueError as e:
                 console_print(f"[yellow]⚠[/yellow] Could not end work session: {e}")
 
@@ -1244,6 +1245,11 @@ def _create_multi_project_investigation_session(
 
     session_manager.update_session(session)
 
+    # The multi-project helper starts tracking when auto_start is enabled.
+    # Install cleanup before any agent work so normal and signal exits close
+    # that interval just like the single-project path.
+    setup_signal_handlers(session, session_manager, name, config)
+
     # Resolve agent display name for user-facing messages
     agent_backend = resolve_agent_backend(config=config, session=session)
     agent_name = get_agent_display_name(agent_backend)
@@ -1271,10 +1277,8 @@ def _create_multi_project_investigation_session(
 
     # Note: daf-workflow skill is auto-loaded, no validation needed
     if not validate_daf_agents_md(session, config_loader):
+        session_manager.end_work_session(name, status="paused")
         return
-
-    # Set up signal handlers for cleanup
-    setup_signal_handlers(session, session_manager, name, config)
 
     # Get active model provider profile
     from devflow.utils.model_provider import get_active_profile, build_env_from_profile, get_profile_display_name, apply_model_override
@@ -1374,7 +1378,7 @@ def _create_multi_project_investigation_session(
 
             # End work session
             try:
-                session_manager.end_work_session(actual_name)
+                session_manager.end_work_session(actual_name, status="paused")
             except ValueError as e:
                 console_print(f"[yellow]⚠[/yellow] Could not end work session: {e}")
 

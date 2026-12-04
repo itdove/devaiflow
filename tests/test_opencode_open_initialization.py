@@ -154,7 +154,8 @@ def test_dirty_first_open_cancel_reload_retry_then_launch(first_open, monkeypatc
     runner = CliRunner()
 
     for _ in range(2):
-        result = runner.invoke(cli, ["open", case.session.name], input="\n")
+        # Input: n to decline worktree, n to cancel at "Continue anyway?"
+        result = runner.invoke(cli, ["open", case.session.name], input="n\nn\n")
         assert result.exit_code == 0, result.output
         assert "Continue anyway?" in result.output
         assert "Session open cancelled" in result.output
@@ -179,7 +180,8 @@ def test_dirty_first_open_cancel_reload_retry_then_launch(first_open, monkeypatc
     work.rename(case.project / "saved-work.txt")
     monkeypatch.setattr(GitUtils, "has_uncommitted_changes", lambda *args: False)
     monkeypatch.setattr("devflow.cli.commands.new_command._handle_branch_creation", case.branch)
-    result = runner.invoke(cli, ["open", case.session.name])
+    # Input: n to decline worktree if prompted
+    result = runner.invoke(cli, ["open", case.session.name], input="n\n")
     assert result.exit_code == 0, result.output
     case.branch.assert_called_once()
     case.create.assert_called_once()
@@ -217,7 +219,8 @@ def test_prelaunch_refusal_is_retryable(first_open, monkeypatch, refusal):
                 "context": "_validate_context_files",
             }[refusal]
             blocked.setattr(open_command, hook, Mock(return_value=False))
-        result = CliRunner().invoke(cli, ["open", case.session.name])
+        # Input: n to decline worktree if prompted
+        result = CliRunner().invoke(cli, ["open", case.session.name], input="n\n")
     assert result.exit_code == 0, result.output
     case.create.assert_not_called()
     case.spawn.assert_not_called()
@@ -227,7 +230,8 @@ def test_prelaunch_refusal_is_retryable(first_open, monkeypatch, refusal):
         assert saved.active_conversation is None
     else:
         assert saved.active_conversation.agent_launch_started is False
-    retry = CliRunner().invoke(cli, ["open", case.session.name])
+    # Input: n to decline worktree if prompted
+    retry = CliRunner().invoke(cli, ["open", case.session.name], input="n\n")
     assert retry.exit_code == 0, retry.output
     case.create.assert_called_once()
     case.spawn.assert_called_once()
@@ -272,7 +276,8 @@ def test_explicit_start_over_without_branch_can_cancel_then_retry(first_open, ol
     manager.update_session(session)
     original = old.model_dump(exclude={"archived"})
     case.branch.return_value = False
-    result = CliRunner().invoke(cli, ["open", session.name, "--new-conversation"])
+    # Input: n to decline worktree if prompted
+    result = CliRunner().invoke(cli, ["open", session.name, "--new-conversation"], input="n\n")
     assert result.exit_code == 0, result.output
     assert "Session open cancelled" in result.output
     saved = SessionManager(case.loader).get_session(session.name)
@@ -284,7 +289,8 @@ def test_explicit_start_over_without_branch_can_cancel_then_retry(first_open, ol
     case.create.assert_not_called()
     case.spawn.assert_not_called()
     case.branch.return_value = ("feature-a", "main")
-    retry = CliRunner().invoke(cli, ["open", session.name])
+    # Input: n to decline worktree if prompted
+    retry = CliRunner().invoke(cli, ["open", session.name], input="n\n")
     assert retry.exit_code == 0, retry.output
     saved = SessionManager(case.loader).get_session(session.name)
     assert saved.active_conversation.ai_agent_session_id == "ses_created"
@@ -309,7 +315,8 @@ def test_launch_transition_merges_latest_metadata_and_rejects_replacement(first_
         return set()
 
     case.query.side_effect = concurrent_update
-    result = CliRunner().invoke(cli, ["open", case.session.name])
+    # Input: n to decline worktree if prompted
+    result = CliRunner().invoke(cli, ["open", case.session.name], input="n\n")
     assert result.exit_code == 0, result.output
     saved = SessionManager(case.loader).get_session(case.session.name)
     assert saved.tags == ["user-update"]
@@ -338,10 +345,12 @@ def test_unresolved_launch_attempt_cannot_reuse_never_launched_proof(first_open,
 
     monkeypatch.setattr(case.agent, "launch_with_prompt", Mock(side_effect=interrupted_launch))
     monkeypatch.setattr("devflow.agent.factory.capture_agent_session_id", Mock(return_value=False))
-    CliRunner().invoke(cli, ["open", case.session.name])
+    # Input: n to decline worktree if prompted
+    CliRunner().invoke(cli, ["open", case.session.name], input="n\n")
     saved = SessionManager(case.loader).get_session(case.session.name)
     assert saved.active_conversation.agent_launch_started is True
     assert saved.active_conversation.ai_agent_session_id == PENDING_CAPTURE_PLACEHOLDER
+    # --json mode is non-interactive, no worktree prompt
     retry = CliRunner().invoke(cli, ["open", case.session.name, "--json"])
     assert retry.exit_code == 1, retry.output
     assert json.loads(retry.output)["error"]["code"] == "AGENT_SESSION_UNVERIFIED"
@@ -370,12 +379,14 @@ def test_adapter_preflight_failure_remains_retryable(first_open, monkeypatch, fa
                 "devflow.agent.model_config.get_agent_model_config",
                 Mock(side_effect=ValueError("invalid model")),
             )
-        CliRunner().invoke(cli, ["open", case.session.name])
+        # Input: n to decline worktree if prompted
+        CliRunner().invoke(cli, ["open", case.session.name], input="n\n")
     saved = SessionManager(case.loader).get_session(case.session.name)
     assert saved.active_conversation.agent_launch_started is False
     case.create.assert_not_called()
     case.spawn.assert_not_called()
-    retry = CliRunner().invoke(cli, ["open", case.session.name])
+    # Input: n to decline worktree if prompted
+    retry = CliRunner().invoke(cli, ["open", case.session.name], input="n\n")
     assert retry.exit_code == 0, retry.output
     case.create.assert_called_once()
     case.spawn.assert_called_once()
@@ -464,7 +475,8 @@ def test_new_repository_setup_preserves_existing_native_history(first_open, monk
     assert saved.active_conversation.ai_agent_session_id == PENDING_CAPTURE_PLACEHOLDER
     assert saved.active_conversation.agent_launch_started is False
     case.branch.return_value = False
-    cancelled = CliRunner().invoke(cli, ["open", session.name, "--path", str(case.project)])
+    # Input: n to decline worktree if prompted
+    cancelled = CliRunner().invoke(cli, ["open", session.name, "--path", str(case.project)], input="n\n")
     assert cancelled.exit_code == 0, cancelled.output
     assert "Session open cancelled" in cancelled.output
     saved = SessionManager(case.loader).get_session(session.name)
@@ -490,7 +502,8 @@ def test_multi_project_setup_launch_decline_then_retry(first_open, monkeypatch):
     assert case.branch.call_count == 2
     case.create.assert_not_called()
     case.spawn.assert_not_called()
-    retry = CliRunner().invoke(cli, ["open", case.session.name])
+    # Input: n to decline worktree if prompted
+    retry = CliRunner().invoke(cli, ["open", case.session.name], input="n\n")
     assert retry.exit_code == 0, retry.output
     case.create.assert_called_once()
     case.spawn.assert_called_once()
