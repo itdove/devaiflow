@@ -135,6 +135,32 @@ def test_signal_handler_ends_work_session(temp_daf_home, monkeypatch):
     # Verify work session was ended
     assert fresh_session.time_tracking_state == "paused", \
         "Work session should be paused after signal handler"
+    assert fresh_session.work_sessions[0].end is not None
+    assert fresh_session.work_sessions[0].duration is not None
+
+
+def test_setup_signal_handlers_registers_terminal_close_signals(temp_daf_home, monkeypatch):
+    """Terminal/session close signals use the same durable cleanup path."""
+    config_loader = ConfigLoader()
+    session_manager = SessionManager(config_loader)
+    session = session_manager.create_session(
+        name="test-close-signals",
+        goal="Test close signals",
+        working_directory="test-repo",
+        project_path="/tmp/test-repo",
+        ai_agent_session_id="test-uuid-close-signals",
+    )
+    registered = []
+    monkeypatch.setattr(signal, "signal", lambda signum, handler: registered.append(signum))
+
+    setup_signal_handlers(session, session_manager, session.name, None)
+
+    assert signal.SIGINT in registered
+    assert signal.SIGTERM in registered
+    if hasattr(signal, "SIGHUP"):
+        assert signal.SIGHUP in registered
+    if hasattr(signal, "SIGBREAK"):
+        assert signal.SIGBREAK in registered
 
 
 def test_signal_handler_sets_cleanup_done_flag(temp_daf_home):

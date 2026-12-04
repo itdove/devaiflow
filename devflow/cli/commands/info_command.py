@@ -538,7 +538,7 @@ def _display_time_tracking(session: Session) -> None:
         session: Session object
     """
     # Display time tracking state
-    if session.time_tracking_state == "running":
+    if session.time_tracking_state in {"running", "active"}:
         console.print("[bold]Time Tracking:[/bold] [green]running[/green]")
     else:
         console.print("[bold]Time Tracking:[/bold] [yellow]paused[/yellow]")

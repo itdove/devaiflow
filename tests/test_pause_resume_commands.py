@@ -37,6 +37,11 @@ def test_pause_time_tracking_with_identifier(temp_daf_home):
     # Should pause successfully
     pause_time_tracking(identifier="test-session")
 
+    fresh_session = SessionManager(config_loader).get_session("test-session")
+    assert fresh_session is not None
+    assert fresh_session.work_sessions[0].end is not None
+    assert fresh_session.work_sessions[0].duration is not None
+
 
 def test_pause_time_tracking_already_paused(temp_daf_home):
     """Test pause command when time tracking is already paused."""
@@ -262,4 +267,3 @@ def test_resume_time_tracking_appends_new_work_session(temp_daf_home):
 
     # Should append a new work session
     resume_time_tracking(identifier="append-test")
-

@@ -1,6 +1,5 @@
 """Implementation of 'daf pause' command."""
 
-from datetime import datetime
 from typing import Optional
 
 from rich.console import Console
@@ -39,20 +38,14 @@ def pause_time_tracking(identifier: Optional[str] = None, latest: bool = False) 
         return
 
     # Check if time tracking is already paused
-    if session.time_tracking_state != "running":
+    if session.time_tracking_state not in {"running", "active"}:
         issue_display = f" ({session.issue_key})" if session.issue_key else ""
         console.print(f"[yellow]Time tracking is not running for '{session.name}'{issue_display}[/yellow]")
         return
 
-    # End the current work session
-    if session.work_sessions:
-        current_ws = session.work_sessions[-1]
-        if current_ws.end is None:
-            current_ws.end = datetime.now()
-
-    # Update state
-    session.time_tracking_state = "paused"
-    session_manager.update_session(session)
+    # Route closure through SessionManager so the interval duration is
+    # calculated consistently with agent-exit and completion paths.
+    session_manager.end_work_session(session.name)
 
     issue_display = f" ({session.issue_key})" if session.issue_key else ""
     console.print(f"[green]✓[/green] Time tracking paused for '{session.name}'{issue_display}")

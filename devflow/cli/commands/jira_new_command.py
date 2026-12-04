@@ -604,6 +604,9 @@ def create_jira_ticket_session(
     # Start time tracking
     session_manager.start_work_session(name)
 
+    # Install cleanup before any further fallible setup work.
+    setup_signal_handlers(session, session_manager, name, config)
+
     session_manager.update_session(session)
 
     # Build initial prompt with analysis-only constraints and session metadata
@@ -622,10 +625,8 @@ def create_jira_ticket_session(
 
     # Note: daf-workflow skill is auto-loaded, no validation needed
     if not validate_daf_agents_md(session, config_loader):
+        session_manager.end_work_session(name, status="paused")
         return
-
-    # Set up signal handlers for cleanup (using unified utility)
-    setup_signal_handlers(session, session_manager, name, config)
 
     # Set CS_SESSION_NAME environment variable so daf jira create can find the active session
     # This is more reliable than depending on AI_AGENT_SESSION_ID which may not be exported
@@ -762,7 +763,7 @@ def create_jira_ticket_session(
             # Auto-pause: End work session when Claude Code closes
             # Catch only specific exceptions that are expected from rename failures
             try:
-                session_manager.end_work_session(actual_name)
+                session_manager.end_work_session(actual_name, status="paused")
             except ValueError as e:
                 # Session name or ID mismatch - log but continue cleanup
                 console_print(f"[yellow]⚠[/yellow] Could not end work session: {e}")
@@ -1180,6 +1181,11 @@ def _create_multi_project_jira_session(
         command="jira_new",
     )
 
+    # The multi-project helper starts tracking when auto_start is enabled.
+    # Install cleanup before any agent work so normal and signal exits close
+    # that interval just like the single-project path.
+    setup_signal_handlers(session, session_manager, name, config)
+
     # Check if we should launch Claude Code
     _agent_backend_for_id = resolve_agent_backend(config=config, session=session)
     agent_name = get_agent_display_name(_agent_backend_for_id)
@@ -1267,5 +1273,6 @@ def _create_multi_project_jira_session(
         if launch_error is not None:
             if current_session is None:
                 current_session = session_manager.get_session(name) or session
-            current_session.status = "paused"
-            session_manager.update_session(current_session)
+        if current_session is None:
+            current_session = session_manager.get_session(name) or session
+        session_manager.end_work_session(current_session.name, status="paused")

@@ -73,7 +73,7 @@ def show_active(output_json: bool = False) -> None:
 
     # Calculate current work session time
     current_work_seconds = 0
-    if session.time_tracking_state == "running" and session.work_sessions:
+    if session.time_tracking_state in {"running", "active"} and session.work_sessions:
         last_work_session = session.work_sessions[-1]
         if last_work_session.end is None:
             current_work_seconds = (datetime.now() - last_work_session.start).total_seconds()

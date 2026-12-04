@@ -386,6 +386,10 @@ def create_multi_project_session(
         session.status = "in_progress"
         session_manager.start_work_session(name)
 
+        # Install cleanup before any further fallible setup work.
+        from devflow.cli.signal_handler import setup_signal_handlers, is_cleanup_done
+        setup_signal_handlers(session, session_manager, name, config)
+
         # Get agent backend from config
         from devflow.agent import create_agent_client
 
@@ -402,10 +406,6 @@ def create_multi_project_session(
         # Set GCP Vertex AI region if configured
         if config and config.gcp_vertex_region:
             env["CLOUD_ML_REGION"] = config.gcp_vertex_region
-
-        # Setup signal handlers for graceful cleanup
-        from devflow.cli.signal_handler import setup_signal_handlers, is_cleanup_done
-        setup_signal_handlers(session, session_manager, name, config)
 
         # Launch agent with snapshot/capture lifecycle
         from devflow.agent.factory import launch_and_capture
@@ -440,12 +440,13 @@ def create_multi_project_session(
             if not is_cleanup_done():
                 console.print(f"\n[green]✓[/green] {agent_name} session completed")
 
-                # Update session status to paused
-                current_session.status = "paused"
-                session_manager.update_session(current_session)
-
-                # Auto-pause: End work session when AI agent closes
-                session_manager.end_work_session(current_session.name)
+                # Persist paused status and close the work interval together.
+                current_session = (
+                    session_manager.end_work_session(
+                        current_session.name, status="paused"
+                    )
+                    or current_session
+                )
 
                 console.print(f"[dim]Resume anytime with: daf open {current_session.name}[/dim]")
 

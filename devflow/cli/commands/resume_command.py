@@ -40,7 +40,7 @@ def resume_time_tracking(identifier: Optional[str] = None, latest: bool = False)
         return
 
     # Check if time tracking is already running
-    if session.time_tracking_state == "running":
+    if session.time_tracking_state in {"running", "active"}:
         issue_display = f" ({session.issue_key})" if session.issue_key else ""
         console.print(f"[yellow]Time tracking is already running for '{session.name}'{issue_display}[/yellow]")
         return

@@ -30,6 +30,33 @@ def test_work_session_duration_seconds_no_end():
     assert 1790 < duration < 1810
 
 
+def test_work_session_close_records_end_and_duration():
+    """Closing an interval stores the same duration used by time reports."""
+    start = datetime(2024, 1, 1, 10, 0, 0)
+    end = datetime(2024, 1, 1, 12, 30, 0)
+    work_session = WorkSession(start=start)
+
+    work_session.close(end)
+
+    assert work_session.end == end
+    assert work_session.duration == "2h 30m"
+    assert work_session.duration_seconds() == 9000
+
+
+def test_work_session_close_is_idempotent():
+    """A repeated cleanup callback must not change the recorded end time."""
+    start = datetime(2024, 1, 1, 10, 0, 0)
+    first_end = datetime(2024, 1, 1, 10, 5, 0)
+    second_end = datetime(2024, 1, 1, 11, 0, 0)
+    work_session = WorkSession(start=start)
+
+    work_session.close(first_end)
+    work_session.close(second_end)
+
+    assert work_session.end == first_end
+    assert work_session.duration == "0h 5m"
+
+
 def test_session_total_time_seconds():
     """Test calculating total time across all work sessions."""
     session = Session(

@@ -943,6 +943,9 @@ def create_new_session(
         session.status = "in_progress"
         session_manager.start_work_session(name)
 
+        # Install cleanup before any further fallible setup work.
+        setup_signal_handlers(session, session_manager, name, config)
+
         # Generate the initial prompt with context loading hints
         # Use session.goal which now contains the concatenated value
         # AAP-XXXXX: Use selected workspace instead of default workspace for skill discovery
@@ -1010,10 +1013,8 @@ def create_new_session(
 
         # Validate that DAF_AGENTS.md exists before launching agent
         if not validate_daf_agents_md(session, config_loader):
+            session_manager.end_work_session(name, status="paused")
             return
-
-        # Set up signal handlers for cleanup (using unified utility)
-        setup_signal_handlers(session, session_manager, name, config)
 
         # Launch agent with snapshot/capture lifecycle
         from devflow.agent.factory import launch_and_capture
@@ -1048,12 +1049,13 @@ def create_new_session(
             if not is_cleanup_done():
                 console.print(f"\n[green]✓[/green] {agent_name} session completed")
 
-                # Update session status to paused
-                current_session.status = "paused"
-                session_manager.update_session(current_session)
-
-                # Auto-pause: End work session when Claude Code closes
-                session_manager.end_work_session(current_session.name)
+                # Persist paused status and close the work interval together.
+                current_session = (
+                    session_manager.end_work_session(
+                        current_session.name, status="paused"
+                    )
+                    or current_session
+                )
 
                 console.print(f"[dim]Resume anytime with: daf open {current_session.name}[/dim]")
 
@@ -1065,13 +1067,9 @@ def create_new_session(
     except Exception as e:
         console.print(f"\n[red]Error launching {_agent_display_name}:[/red] {e}")
 
-        # Update session status to paused on error
-        session.status = "paused"
-        session_manager.update_session(session)
-
         # Auto-pause: End work session even if agent launch failed
         try:
-            session_manager.end_work_session(name)
+            session_manager.end_work_session(name, status="paused")
         except Exception:
             # Silently ignore if work session wasn't started
             pass
