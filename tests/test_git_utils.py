@@ -2,7 +2,6 @@
 
 import shutil
 import subprocess
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -654,6 +653,34 @@ def test_create_and_checkout_branch(tmp_path):
     assert success is True or default_branch == "feature-branch"
     if success:
         assert error_msg is None
+
+
+def test_get_changed_files_with_status_reports_success(monkeypatch, tmp_path):
+    """A successful empty or non-empty diff is distinguishable from failure."""
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args[0], 0, "feature.txt\n", ""
+        ),
+    )
+
+    result = GitUtils.get_changed_files_with_status(tmp_path, "main", "feature")
+
+    assert result == (True, ["feature.txt"])
+
+
+def test_get_changed_files_with_status_reports_failure(monkeypatch, tmp_path):
+    """A failed Git diff does not look like a clean comparison."""
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 128, "", "error"),
+    )
+
+    result = GitUtils.get_changed_files_with_status(tmp_path, "main", "feature")
+
+    assert result == (False, [])
 
 
 def test_has_uncommitted_changes_not_git(tmp_path):

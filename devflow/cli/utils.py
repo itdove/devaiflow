@@ -1040,31 +1040,59 @@ class ConcurrencyCheckResult:
     active_session: Optional[Session] = None
 
 
+@dataclass
+class FileOverlapAnalysis:
+    """Result of comparing an active session's committed branch changes.
+
+    The analysis lists branch differences only. It does not compare those
+    files with the files the new session may change, so a non-empty result is
+    a precautionary risk indicator rather than a confirmed overlap or merge
+    conflict.
+    """
+
+    changed_files: List[str] = field(default_factory=list)
+    branch: Optional[str] = None
+    base_branch: Optional[str] = None
+    analysis_succeeded: bool = False
+
+
 def _analyze_file_overlap(
     project_path: str,
     active_session: Session,
-) -> Tuple[List[str], List[str]]:
-    """Analyze files changed by the active session's branch.
+) -> FileOverlapAnalysis:
+    """Analyze committed files changed by the active session's branch.
 
-    Returns:
-        Tuple of (active_session_changed_files, []) — second list reserved
-        for future overlap detection with predicted new session files.
+    A failed Git comparison is kept distinct from a successful comparison with
+    no changed files so callers do not report a false clean/no-conflict result.
     """
     from devflow.git.utils import GitUtils
 
     active_conv = active_session.active_conversation
     if not active_conv or not active_conv.branch:
-        return ([], [])
+        return FileOverlapAnalysis()
+
+    branch = active_conv.branch
+    base_branch = active_conv.base_branch
 
     try:
-        changed_files = GitUtils.get_changed_files(
+        if not base_branch:
+            base_branch = GitUtils.get_default_branch(Path(project_path))
+        if not base_branch:
+            return FileOverlapAnalysis(branch=branch)
+
+        success, changed_files = GitUtils.get_changed_files_with_status(
             Path(project_path),
-            base_branch=active_conv.base_branch,
-            current_branch=active_conv.branch,
+            base_branch=base_branch,
+            current_branch=branch,
         )
-        return (changed_files, [])
+        return FileOverlapAnalysis(
+            changed_files=changed_files,
+            branch=branch,
+            base_branch=base_branch,
+            analysis_succeeded=success,
+        )
     except Exception:
-        return ([], [])
+        return FileOverlapAnalysis(branch=branch, base_branch=base_branch)
 
 
 def _offer_and_create_auto_clone(
@@ -1121,7 +1149,7 @@ def check_concurrent_session(
 
     Supports three concurrency modes (configurable via concurrency.mode):
     - strict: Hard block (default, backward compatible)
-    - analyze: Run file overlap analysis, suggest auto-clone
+    - analyze: Compare committed branch differences, suggest auto-clone
     - permissive: Skip analysis, always offer auto-clone
 
     Args:
@@ -1186,18 +1214,53 @@ def check_concurrent_session(
 
         console.print(f"\n[cyan]🔍 Analyzing potential conflicts...[/cyan] (concurrency.mode: analyze)")
 
-        changed_files, _ = _analyze_file_overlap(project_path, active_session)
+        analysis = _analyze_file_overlap(project_path, active_session)
+        if analysis.branch and analysis.base_branch:
+            console.print(
+                f"   Comparing committed changes on branch '{analysis.branch}' "
+                f"with base branch '{analysis.base_branch}'."
+            )
 
-        if changed_files:
-            console.print(f"   Active session modified: [bold]{', '.join(changed_files[:10])}[/bold]")
+        if not analysis.analysis_succeeded:
+            console.print("   Git could not complete the committed-branch comparison.")
+            console.print(
+                "\n[yellow]⚠️  Unable to assess concurrent-work risk; "
+                "no clean/no-conflict result was reached.[/yellow]"
+            )
+            console.print(
+                "[dim]Workspace isolation safeguards remain in place unless "
+                "the clone is accepted.[/dim]"
+            )
+            clone_result = _offer_and_create_auto_clone(project_path, config, default_accept=False)
+        elif analysis.changed_files:
+            changed_files = analysis.changed_files
+            console.print(
+                f"   Committed branch differences: [bold]{', '.join(changed_files[:10])}[/bold]"
+            )
             if len(changed_files) > 10:
                 console.print(f"   [dim]... and {len(changed_files) - 10} more files[/dim]")
-            console.print(f"\n[yellow]⚠️  Potential conflict — active session has modified {len(changed_files)} file(s).[/yellow]")
-            console.print(f"[dim]Conflicts can be resolved during merge.[/dim]")
+            console.print(
+                f"\n[yellow]⚠️  Precautionary warning — active branch differs "
+                f"from its base in {len(changed_files)} committed file(s).[/yellow]"
+            )
+            console.print(
+                "[dim]This is not a confirmed file overlap or merge conflict; "
+                "analyze mode does not compare the new session's files.[/dim]"
+            )
             clone_result = _offer_and_create_auto_clone(project_path, config, default_accept=False)
         else:
-            console.print(f"   Active session has no file changes yet.")
-            console.print(f"\n[green]✅ No conflict detected — safe for concurrent work.[/green]")
+            console.print(
+                f"   No committed branch differences found between "
+                f"'{analysis.base_branch}' and '{analysis.branch}'."
+            )
+            console.print(
+                "\n[cyan]ℹ️  No branch differences found; this is not a "
+                "confirmed no-conflict result.[/cyan]"
+            )
+            console.print(
+                "[dim]DAF will still offer workspace isolation for the "
+                "concurrent session.[/dim]"
+            )
             clone_result = _offer_and_create_auto_clone(project_path, config, default_accept=True)
 
         if clone_result:
