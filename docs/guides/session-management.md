@@ -356,26 +356,39 @@ daf open session-name
 
 ### Smart Conflict Detection (Concurrency Modes)
 
-Instead of always blocking, DevAIFlow can analyze whether two sessions would actually conflict and offer to auto-clone the project when it's safe. Configure via `concurrency.mode` in your config:
+Instead of always blocking, DevAIFlow can inspect the active session's committed
+branch differences and offer to auto-clone the project. Analyze mode is a
+precautionary workspace-isolation check: it does not inspect uncommitted changes
+or compare the files the new session may change, so it cannot confirm an actual
+file overlap or merge conflict. Configure via `concurrency.mode` in your config:
 
 | Mode | Behavior |
 |------|----------|
 | `strict` | Hard block (default, current behavior) |
-| `analyze` | Check file overlap, suggest auto-clone if safe, warn if overlap |
+| `analyze` | Compare committed branch differences with the saved base branch and suggest auto-clone |
 | `permissive` | Always offer to auto-clone, skip analysis |
 
-**Example — analyze mode with no conflict:**
+**Example — analyze mode with committed branch differences:**
 ```
 $ daf open issue-456
 ⚠ Active session detected: issue-123 (branch: issue-123-fix-auth)
 
 🔍 Analyzing potential conflicts... (concurrency.mode: analyze)
-   Active session has no file changes yet.
+   Comparing committed changes on branch 'issue-123-fix-auth' with base branch 'main'.
+   Committed branch differences: src/auth.py, tests/test_auth.py
 
-✅ No conflict detected — safe for concurrent work.
+⚠️  Precautionary warning — active branch differs from its base in 2 committed file(s).
+This is not a confirmed file overlap or merge conflict; analyze mode does not compare the new session's files.
 
 Clone project to ~/.cache/devaiflow/clones/... and start session? [Y/n]
 ```
+
+An empty committed-branch diff means no differences were found between the
+recorded base and active branch; it is not a claim that concurrent work is
+conflict-free. If Git cannot complete the comparison, DAF reports that the risk
+could not be assessed instead of treating the result as clean. In both cases,
+the clone/refusal safeguard remains active, including when the active working
+tree is clean and all branch changes are already committed or pushed.
 
 **Configuration:**
 ```yaml

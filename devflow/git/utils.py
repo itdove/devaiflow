@@ -918,8 +918,12 @@ class GitUtils:
             return None
 
     @staticmethod
-    def get_changed_files(path: Path, base_branch: Optional[str] = None, current_branch: Optional[str] = None) -> list[str]:
-        """Get list of files changed from base branch to current branch.
+    def get_changed_files_with_status(
+        path: Path,
+        base_branch: Optional[str] = None,
+        current_branch: Optional[str] = None,
+    ) -> tuple[bool, list[str]]:
+        """Get changed files and whether the Git comparison succeeded.
 
         Args:
             path: Repository path
@@ -927,13 +931,14 @@ class GitUtils:
             current_branch: Current branch (defaults to HEAD)
 
         Returns:
-            List of changed file paths (empty list if error)
+            Tuple of (comparison_succeeded, changed_file_paths). A failed
+            comparison is distinct from a successful comparison with no files.
         """
         try:
             if not base_branch:
                 base_branch = GitUtils.get_default_branch(path)
             if not base_branch:
-                return []
+                return False, []
 
             if not current_branch:
                 current_branch = "HEAD"
@@ -948,10 +953,25 @@ class GitUtils:
             )
             if result.returncode == 0:
                 files = result.stdout.strip().split("\n")
-                return [f for f in files if f]
-            return []
+                return True, [f for f in files if f]
+            return False, []
         except (subprocess.TimeoutExpired, FileNotFoundError):
-            return []
+            return False, []
+
+    @staticmethod
+    def get_changed_files(path: Path, base_branch: Optional[str] = None, current_branch: Optional[str] = None) -> list[str]:
+        """Get list of files changed from base branch to current branch.
+
+        Existing callers receive the historical empty-list-on-error behavior.
+        Use :meth:`get_changed_files_with_status` when a failed comparison must
+        be distinguished from a successful comparison with no changes.
+        """
+        success, files = GitUtils.get_changed_files_with_status(
+            path,
+            base_branch=base_branch,
+            current_branch=current_branch,
+        )
+        return files if success else []
 
     @staticmethod
     def commits_behind(path: Path, branch: str, base_branch: str) -> int:
