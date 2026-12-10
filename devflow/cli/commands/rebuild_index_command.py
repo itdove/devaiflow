@@ -2,20 +2,35 @@
 
 import json
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple, TypeVar
 
 from rich.console import Console
 from rich.prompt import Confirm
 from rich.table import Table
 
 from devflow.cli.utils import require_outside_claude
+from devflow.storage.session_index import atomic_write_json, session_index_lock
 from devflow.utils.paths import get_cs_home
 
 console = Console()
+_ReturnT = TypeVar("_ReturnT")
+
+
+def _session_index_locked(function: Callable[..., _ReturnT]) -> Callable[..., _ReturnT]:
+    """Hold the shared index lock for the complete rebuild transaction."""
+    @wraps(function)
+    def wrapper(*args: Any, **kwargs: Any) -> _ReturnT:
+        sessions_file = get_cs_home() / "sessions.json"
+        with session_index_lock(sessions_file):
+            return function(*args, **kwargs)
+
+    return wrapper
 
 
 @require_outside_claude
+@_session_index_locked
 def rebuild_index(dry_run: bool = False, force: bool = False) -> None:
     """Rebuild sessions.json index from session directories.
 
@@ -239,8 +254,7 @@ def rebuild_index(dry_run: bool = False, force: bool = False) -> None:
 
     # Write new sessions.json
     console.print("[cyan]Writing new sessions.json...[/cyan]")
-    with open(sessions_file, 'w') as f:
-        json.dump(index, f, indent=2, default=str)
+    atomic_write_json(sessions_file, index)
 
     console.print(f"[green]✓[/green] Rebuilt sessions.json with {len(rebuilt_sessions)} sessions\n")
 

@@ -5,13 +5,37 @@ to prevent data loss from concurrent updates to sessions.json.
 """
 
 import json
+import multiprocessing
+import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from devflow.config.loader import ConfigLoader
 from devflow.config.models import Session
 from devflow.session.manager import SessionManager
+from devflow.storage import FileBackend
+
+
+def _write_session_from_process(
+    sessions_dir: str,
+    sessions_file: str,
+    name: str,
+    start: Any,
+) -> None:
+    """Write one session from a separate process for lock coverage."""
+    start.wait(timeout=5)
+    backend = FileBackend(
+        sessions_dir=Path(sessions_dir), sessions_file=Path(sessions_file)
+    )
+    session = Session(
+        name=name,
+        goal=f"Goal for {name}",
+        working_directory=name,
+        status="created",
+    )
+    backend.update_index(lambda index: index.add_session(session))
 
 
 def test_concurrent_updates_to_different_sessions(temp_daf_home):
@@ -75,6 +99,93 @@ def test_concurrent_updates_to_different_sessions(temp_daf_home):
     assert session2_final is not None
     assert session2_final.status == "completed"
     assert session2_final.issue_metadata.get("summary") == "Updated by Process B"
+
+
+def test_concurrent_file_backend_writers_keep_valid_json_and_both_updates(
+    temp_daf_home,
+):
+    """Concurrent writers serialize their read-modify-write transactions."""
+    sessions_dir = Path(temp_daf_home) / "sessions"
+    sessions_file = Path(temp_daf_home) / "sessions.json"
+    backends = [
+        FileBackend(sessions_dir=sessions_dir, sessions_file=sessions_file)
+        for _ in range(2)
+    ]
+    start = threading.Barrier(2)
+    errors = []
+
+    def write_session(backend: FileBackend, name: str) -> None:
+        session = Session(
+            name=name,
+            goal=f"Goal for {name}",
+            working_directory=name,
+            status="created",
+        )
+        try:
+            start.wait(timeout=5)
+            backend.update_index(lambda index: index.add_session(session))
+        except (OSError, RuntimeError, ValueError) as error:
+            errors.append(error)
+
+    threads = [
+        threading.Thread(target=write_session, args=(backends[0], "session-a")),
+        threading.Thread(target=write_session, args=(backends[1], "session-b")),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert not errors
+    data = json.loads(sessions_file.read_text(encoding="utf-8"))
+    assert set(data["sessions"]) == {"session-a", "session-b"}
+    loaded = backends[0].load_index()
+    assert set(loaded.sessions) == {"session-a", "session-b"}
+
+
+def test_interprocess_file_backend_writers_preserve_both_updates(temp_daf_home):
+    """Separate DAF processes cannot lose unrelated index updates."""
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("inter-process lock test requires fork support")
+
+    sessions_dir = Path(temp_daf_home) / "sessions"
+    sessions_file = Path(temp_daf_home) / "sessions.json"
+    context = multiprocessing.get_context("fork")
+    start = context.Event()
+    processes = [
+        context.Process(
+            target=_write_session_from_process,
+            args=(str(sessions_dir), str(sessions_file), name, start),
+        )
+        for name in ("process-session-a", "process-session-b")
+    ]
+    for process in processes:
+        process.start()
+    start.set()
+    for process in processes:
+        process.join(timeout=10)
+
+    assert all(process.exitcode == 0 for process in processes)
+    loaded = FileBackend(
+        sessions_dir=sessions_dir, sessions_file=sessions_file
+    ).load_index()
+    assert set(loaded.sessions) == {"process-session-a", "process-session-b"}
+
+
+def test_malformed_session_index_cli_shows_recovery_hint(temp_daf_home):
+    """Malformed sessions.json is reported without a Python traceback."""
+    from click.testing import CliRunner
+
+    from devflow.cli.main import cli
+
+    sessions_file = Path(temp_daf_home) / "sessions.json"
+    sessions_file.write_text("{invalid json", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["list"])
+
+    assert result.exit_code == 1
+    assert "daf maintenance rebuild-index" in result.output
+    assert "Traceback" not in result.output
 
 
 def test_concurrent_updates_to_same_session_last_write_wins(temp_daf_home):
@@ -188,6 +299,7 @@ def test_multiple_sessions_in_same_group_concurrent_update(temp_daf_home):
 
     # Attempting to create second session with same name should raise ValueError
     import pytest
+
     with pytest.raises(ValueError, match="Session 'multi-session' already exists"):
         session1_2 = manager1.create_session(
             name="multi-session",

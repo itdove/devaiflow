@@ -424,33 +424,31 @@ class SessionManager:
         if not self._modified_sessions:
             return
 
-        # STEP 1: Re-read current state from disk
-        fresh_index = self.storage.load_index()
+        modified_sessions = set(self._modified_sessions)
 
-        # STEP 2: Merge our modified sessions into fresh state
-        for session_name in self._modified_sessions.keys():
-            # Replace session with our version
-            if session_name in self.index.sessions:
-                # Session exists in our index - copy it to fresh index
-                fresh_index.sessions[session_name] = self.index.sessions[session_name]
-            else:
-                # Session was deleted in our index - remove from fresh index
-                if session_name in fresh_index.sessions:
+        def merge_modified_sessions(fresh_index: SessionIndex) -> None:
+            """Merge this manager's changes into the lock-protected snapshot."""
+            for session_name in modified_sessions:
+                # Replace session with our version.
+                if session_name in self.index.sessions:
+                    fresh_index.sessions[session_name] = self.index.sessions[session_name]
+                elif session_name in fresh_index.sessions:
+                    # The session was deleted in this manager.
                     del fresh_index.sessions[session_name]
 
-        # STEP 3: Write merged result to disk (delegate to storage - PROJ-61112)
-        self.storage.save_index(fresh_index)
+        # Read, merge, and atomically write while the storage lock is held.
+        fresh_index = self.storage.update_index(merge_modified_sessions)
 
         # Update our in-memory index: preserve modified sessions, update unmodified ones
         for session_name, session in fresh_index.sessions.items():
-            if session_name not in self._modified_sessions:
+            if session_name not in modified_sessions:
                 # This session wasn't modified by us - update from disk
                 self.index.sessions[session_name] = session
 
         # Remove sessions that were deleted on disk but we didn't modify
         sessions_to_remove = []
         for session_name in self.index.sessions.keys():
-            if session_name not in fresh_index.sessions and session_name not in self._modified_sessions:
+            if session_name not in fresh_index.sessions and session_name not in modified_sessions:
                 sessions_to_remove.append(session_name)
         for session_name in sessions_to_remove:
             del self.index.sessions[session_name]

@@ -1,5 +1,6 @@
 """Tests for FileBackend storage implementation."""
 
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -63,6 +64,61 @@ def test_file_backend_save_and_load_index(temp_daf_home):
     assert len(loaded_index.sessions) == 1
     assert "test-session" in loaded_index.sessions
     assert loaded_index.sessions["test-session"].issue_key == "PROJ-12345"
+
+
+def test_file_backend_atomic_failure_preserves_previous_index(temp_daf_home, monkeypatch):
+    """A failed replacement leaves the previous complete index untouched."""
+    sessions_dir = Path(temp_daf_home) / "sessions"
+    sessions_file = Path(temp_daf_home) / "sessions.json"
+    backend = FileBackend(sessions_dir=sessions_dir, sessions_file=sessions_file)
+
+    original = SessionIndex()
+    original.add_session(
+        Session(
+            name="existing-session",
+            goal="Existing goal",
+            working_directory="existing",
+            status="created",
+        )
+    )
+    backend.save_index(original)
+    original_bytes = sessions_file.read_bytes()
+
+    import devflow.storage.session_index as session_index
+
+    def fail_replace(source, target):
+        raise OSError("replacement failed")
+
+    monkeypatch.setattr(session_index.os, "replace", fail_replace)
+
+    updated = SessionIndex()
+    updated.add_session(
+        Session(
+            name="new-session",
+            goal="New goal",
+            working_directory="new",
+            status="created",
+        )
+    )
+    with pytest.raises(OSError, match="replacement failed"):
+        backend.save_index(updated)
+
+    assert sessions_file.read_bytes() == original_bytes
+    assert set(json.loads(sessions_file.read_text(encoding="utf-8"))["sessions"]) == {
+        "existing-session"
+    }
+    assert not list(sessions_file.parent.glob(f".{sessions_file.name}.*.tmp"))
+
+
+def test_file_backend_malformed_index_includes_rebuild_hint(temp_daf_home):
+    """Malformed session indexes explain how to recover them."""
+    sessions_dir = Path(temp_daf_home) / "sessions"
+    sessions_file = Path(temp_daf_home) / "sessions.json"
+    sessions_file.write_text("{invalid json", encoding="utf-8")
+    backend = FileBackend(sessions_dir=sessions_dir, sessions_file=sessions_file)
+
+    with pytest.raises(ValueError, match="daf maintenance rebuild-index"):
+        backend.load_index()
 
 
 def test_file_backend_save_and_load_session_metadata(temp_daf_home):

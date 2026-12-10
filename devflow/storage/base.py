@@ -3,7 +3,7 @@
 from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from devflow.config.models import Session, SessionIndex
 
@@ -40,6 +40,18 @@ class StorageBackend(ABC):
             Exception: If saving fails
         """
         pass
+
+    def update_index(self, update: Callable[[SessionIndex], None]) -> SessionIndex:
+        """Apply an update to the latest index and persist it.
+
+        File-backed storage overrides this method to hold its inter-process
+        lock across the complete read-modify-write operation. The fallback
+        keeps custom storage backends compatible with the existing interface.
+        """
+        index = self.load_index()
+        update(index)
+        self.save_index(index)
+        return index
 
     @abstractmethod
     def load_session_metadata(self, session_name: str) -> Optional[Dict]:

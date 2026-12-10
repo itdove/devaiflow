@@ -1685,6 +1685,18 @@ daf maintenance cleanup-conversation PROJ-12345 --older-than 1d
    daf import ~/backup.tar.gz
    ```
 
+### Corrupted Session Index
+
+**Problem:** A command reports that `sessions.json` cannot be loaded.
+
+**Solution:** Rebuild the index from the per-session metadata files:
+```bash
+daf maintenance rebuild-index
+```
+
+The index is written atomically, so an interrupted rebuild does not replace a
+previous complete `sessions.json` with a partial file.
+
 ### Duplicate Sessions
 
 **Problem:** Same session appears multiple times

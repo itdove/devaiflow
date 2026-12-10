@@ -321,16 +321,11 @@ class ExportManager(ArchiveManagerBase):
             with open(sessions_file, "r") as f:
                 exported_sessions_data = json.load(f)
 
-            # Load existing sessions
-            existing_sessions = self.config_loader.load_sessions()
-
-            # Import each session
+            # Prepare imported sessions before entering the lock. The existing
+            # index is checked inside update_sessions so concurrent imports do
+            # not overwrite unrelated changes.
+            prepared_sessions: Dict[str, Session] = {}
             for session_name, session_data in exported_sessions_data.items():
-                # Check if session already exists
-                if session_name in existing_sessions.sessions and merge:
-                    # Skip if exists and merging
-                    continue
-
                 # session_data can be either a dict (new format) or a list (old format)
                 if isinstance(session_data, list):
                     # Old format: list of sessions - take the first one
@@ -343,21 +338,27 @@ class ExportManager(ArchiveManagerBase):
                 session = Session(**session_dict)
                 # Migrate conversation paths to use current workspace
                 self._migrate_session_paths(session)
+                prepared_sessions[session_name] = session
 
-                existing_sessions.sessions[session_name] = session
+            def merge_sessions(existing_sessions: SessionIndex) -> None:
+                """Merge prepared sessions into the lock-protected index."""
+                for session_name, session in prepared_sessions.items():
+                    if session_name in existing_sessions.sessions and merge:
+                        continue
+                    existing_sessions.sessions[session_name] = session
+                    imported_keys.append(session_name)
 
-                imported_keys.append(session_name)
+            existing_sessions = self.config_loader.update_sessions(merge_sessions)
 
-                # Copy session directory
+            # Copy session directories only for sessions accepted by the
+            # lock-protected merge above.
+            for session_name in imported_keys:
                 export_session_dir = temp_dir / "sessions" / session_name
                 if export_session_dir.exists():
                     target_dir = self.config_loader.get_session_dir(session_name)
                     if target_dir.exists() and not merge:
                         shutil.rmtree(target_dir)
                     shutil.copytree(export_session_dir, target_dir, dirs_exist_ok=True)
-
-            # Save updated sessions index
-            self.config_loader.save_sessions(existing_sessions)
 
             # Import conversation history files if present
             conversations_dir = temp_dir / "conversations"
