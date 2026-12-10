@@ -1,6 +1,6 @@
 """Tests for GitHub transitions module."""
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -349,6 +349,153 @@ class TestTransitionOnStart:
         mock_github_client.update_issue.assert_called_once()
         call_args = mock_github_client.update_issue.call_args
         assert "status: in-progress" in call_args[0][1]["labels"]
+
+    def test_updates_default_native_start_status_when_available(
+        self, session, config_no_auto_close, mock_github_client
+    ):
+        """The default native start target is applied when the repository exposes it."""
+        mock_github_client.get_ticket.return_value = {"status": "open", "labels": []}
+        mock_github_client.get_issue_statuses.return_value = {
+            "statuses": [
+                {"id": "todo-id", "name": "Todo"},
+                {"id": "started-id", "name": "In progress"},
+            ],
+            "current": {"id": "todo-id", "name": "Todo"},
+            "viewer_can_set_status": True,
+        }
+
+        result = transition_on_start(
+            session, config_no_auto_close, client=mock_github_client
+        )
+
+        assert result is True
+        mock_github_client.update_issue_status.assert_called_once_with(
+            session.issue_key, "In progress"
+        )
+        mock_github_client.update_issue.assert_not_called()
+
+    def test_reopens_closed_issue_before_native_status_update(
+        self, session, config_no_auto_close, mock_github_client
+    ):
+        """Closed issues are reopened before their native start status changes."""
+        mock_github_client.get_ticket.return_value = {
+            "status": "closed",
+            "labels": [],
+        }
+        mock_github_client.get_issue_statuses.return_value = {
+            "statuses": [{"id": "started-id", "name": "In progress"}],
+            "current": {"id": "todo-id", "name": "Todo"},
+            "viewer_can_set_status": True,
+        }
+
+        result = transition_on_start(
+            session, config_no_auto_close, client=mock_github_client
+        )
+
+        assert result is True
+        assert mock_github_client.mock_calls.index(
+            call.transition_ticket(session.issue_key, "open")
+        ) < mock_github_client.mock_calls.index(
+            call.update_issue_status(session.issue_key, "In progress")
+        )
+
+    def test_uses_configured_native_start_status(self, session, mock_github_client):
+        """Projects can select a native status with a different display name."""
+        config = Mock(spec=Config)
+        config.github = Mock(spec=GitHubConfig)
+        config.github.start_status = "Started"
+        config.github.add_status_labels = False
+        mock_github_client.get_ticket.return_value = {"status": "open", "labels": []}
+        mock_github_client.get_issue_statuses.return_value = {
+            "statuses": [{"id": "started-id", "name": "Started"}],
+            "current": {"id": "todo-id", "name": "Todo"},
+            "viewer_can_set_status": True,
+        }
+
+        result = transition_on_start(session, config, client=mock_github_client)
+
+        assert result is True
+        mock_github_client.update_issue_status.assert_called_once_with(
+            session.issue_key, "Started"
+        )
+
+    def test_falls_back_to_configured_label_when_native_status_unavailable(
+        self, session, mock_github_client
+    ):
+        """The legacy label path remains available when native status cannot be used."""
+        config = Mock(spec=Config)
+        config.github = Mock(spec=GitHubConfig)
+        config.github.start_status = "Started"
+        config.github.start_label = "status: started"
+        config.github.add_status_labels = True
+        mock_github_client.get_ticket.return_value = {
+            "status": "open",
+            "labels": ["team-a", "status: blocked"],
+        }
+        mock_github_client.get_issue_statuses.return_value = {
+            "statuses": [{"id": "todo-id", "name": "Todo"}],
+            "current": {"id": "todo-id", "name": "Todo"},
+            "viewer_can_set_status": True,
+        }
+
+        result = transition_on_start(session, config, client=mock_github_client)
+
+        assert result is True
+        mock_github_client.update_issue_status.assert_not_called()
+        mock_github_client.update_issue.assert_called_once_with(
+            session.issue_key, {"labels": ["team-a", "status: started"]}
+        )
+
+    def test_permission_failure_is_advisory_without_label_fallback(
+        self, session, config_no_auto_close, mock_github_client
+    ):
+        """A native permission failure does not prevent opening the session."""
+        mock_github_client.get_ticket.return_value = {"status": "open", "labels": []}
+        mock_github_client.get_issue_statuses.return_value = {
+            "statuses": [{"id": "started-id", "name": "In progress"}],
+            "current": None,
+            "viewer_can_set_status": False,
+        }
+
+        result = transition_on_start(
+            session, config_no_auto_close, client=mock_github_client
+        )
+
+        assert result is True
+        mock_github_client.update_issue_status.assert_not_called()
+        mock_github_client.update_issue.assert_not_called()
+
+    def test_native_api_failure_is_advisory(
+        self, session, config_no_auto_close, mock_github_client
+    ):
+        """Native discovery failures are warnings and do not block session start."""
+        from devflow.issue_tracker.exceptions import IssueTrackerApiError
+
+        mock_github_client.get_ticket.return_value = {"status": "open", "labels": []}
+        mock_github_client.get_issue_statuses.side_effect = IssueTrackerApiError(
+            "status API unavailable"
+        )
+
+        result = transition_on_start(
+            session, config_no_auto_close, client=mock_github_client
+        )
+
+        assert result is True
+        mock_github_client.update_issue_status.assert_not_called()
+
+    def test_explicitly_disabled_native_status_is_noop(
+        self, session, config_no_auto_close, mock_github_client
+    ):
+        """An empty native target disables native start-status updates."""
+        config_no_auto_close.github.start_status = None
+        mock_github_client.get_ticket.return_value = {"status": "open", "labels": []}
+
+        result = transition_on_start(
+            session, config_no_auto_close, client=mock_github_client
+        )
+
+        assert result is True
+        mock_github_client.get_issue_statuses.assert_not_called()
 
     def test_client_initialization_failure_on_start(
         self, session, config_no_auto_close

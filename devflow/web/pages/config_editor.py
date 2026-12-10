@@ -426,6 +426,16 @@ def _build_github_tab(config: Any) -> Dict[str, Any]:
         "Add status labels",
         gh.add_status_labels if gh else False,
     )
+    widgets["github_start_status"] = _text_input(
+        "Native Start Status",
+        gh.start_status if gh and gh.start_status is not None else "In progress",
+        "Native Issue Status on session start; blank disables it",
+    )
+    widgets["github_start_label"] = _text_input(
+        "Start Status Label",
+        gh.start_label if gh and gh.start_label is not None else "status: in-progress",
+        "Compatibility label when status labels are enabled; blank disables it",
+    )
     widgets["github_completion_label"] = _text_input(
         "Completion Label",
         gh.completion_label if gh else "status: in-review",
@@ -1326,6 +1336,10 @@ def _collect_values(config: Any, all_widgets: Dict[str, Dict[str, Any]]) -> None
         gh.auto_close_on_complete = _strict_bool(gh_w["github_auto_close"].value)
     if "github_add_status_labels" in gh_w:
         gh.add_status_labels = _strict_bool(gh_w["github_add_status_labels"].value)
+    if "github_start_status" in gh_w:
+        gh.start_status = gh_w["github_start_status"].value.strip() or None
+    if "github_start_label" in gh_w:
+        gh.start_label = gh_w["github_start_label"].value.strip() or None
     if "github_completion_label" in gh_w:
         gh.completion_label = gh_w["github_completion_label"].value.strip()
 

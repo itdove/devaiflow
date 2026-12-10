@@ -317,6 +317,10 @@ class OrganizationConfig(BaseModel):
     github_repository: Optional[str] = None  # GitHub repository in owner/repo format (e.g., "ansible-saas/devaiflow")
     github_auto_close_on_complete: bool = False  # Auto-close GitHub issues when session completes
     github_default_labels: List[str] = Field(default_factory=list)  # Organization-level default labels for GitHub issues
+    github_start_status: Optional[str] = "In progress"  # Native start status
+    github_start_label: Optional[str] = "status: in-progress"  # Compatibility start label
+    github_add_status_labels: Optional[bool] = False  # Enable compatibility labels
+    github_completion_label: Optional[str] = "status: in-review"  # Completion label
     github_issue_templates: Optional[Dict[str, str]] = None  # Issue templates for different issue types (e.g., {"Bug": "...", "Story": "..."})
     github_issue_types: Optional[List[str]] = None  # Override enterprise-level GitHub/GitLab issue types (e.g., ["bug", "enhancement", "documentation"])
 
@@ -397,6 +401,8 @@ class GitHubConfig(BaseModel):
     default_labels: List[str] = Field(default_factory=list)  # Merged default labels from all config levels
     auto_close_on_complete: bool = False  # Auto-close issues when session completes
     add_status_labels: bool = False  # Add status labels (status: in-progress, status: in-review) when starting/completing sessions
+    start_status: Optional[str] = "In progress"  # Native start status
+    start_label: Optional[str] = "status: in-progress"  # Compatibility start label
     completion_label: str = "status: in-review"  # Label to add when completing a session (only if add_status_labels=true)
     label_conventions: Optional[Dict[str, str]] = None  # Custom label conventions (e.g., {"bug": "type:bug", "priority_high": "priority:high"})
     issue_templates: Optional[Dict[str, str]] = None  # Issue templates for different issue types (e.g., {"Bug": "...", "Story": "..."})

@@ -1894,6 +1894,7 @@ class Session(BaseModel):
     - Adds GitHub/GitLab selection, skip, label-preservation, and project-status regression coverage
 
 - Completed issue #716: PR/MR fallback classification excludes reference identifiers and paths, uses explicit category aliases, preserves intentional checkmarks, and reports unresolved/conflicting assessments. Completed checkbox-only AI sections are accepted; deterministic replacement is not reported as AI success.
+- Completed issue #724: GitHub session starts prefer configurable native Issue Statuses, reopen closed issues first, and retain optional compatibility status-label fallbacks without overwriting unrelated labels.
 
 ## Release Management
 
