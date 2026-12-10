@@ -81,6 +81,8 @@ class FileBackend(StorageBackend):
             return
 
         # Normal (non-mock) behavior with a separate lock and atomic replace.
+        # save_session_index performs flush() and fsync() on the temporary file
+        # before os.replace() makes the completed JSON visible.
         with session_index_lock(self.sessions_file):
             save_session_index(self.sessions_file, index)
 

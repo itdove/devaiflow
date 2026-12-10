@@ -454,7 +454,6 @@ class ExportManager(ArchiveManagerBase):
             workspace = config.repos.get_default_workspace_path() if config and config.repos else None
 
             # Create a sessions index with only the imported sessions
-            from devflow.config.models import SessionIndex
             imported_sessions_only = SessionIndex(sessions={})
             for group_name in imported_keys:
                 if group_name in existing_sessions.sessions:
