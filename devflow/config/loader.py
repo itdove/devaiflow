@@ -16,6 +16,11 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from devflow.utils.paths import get_cs_home, get_cs_config_home
+from devflow.storage.session_index import (
+    load_session_index,
+    save_session_index,
+    session_index_lock,
+)
 
 from .models import Config, SessionIndex
 
@@ -757,16 +762,10 @@ class ConfigLoader:
                 return SessionIndex(**mock_data)
             return SessionIndex()
 
-        # Normal (non-mock) behavior
-        if not self.sessions_file.exists():
-            return SessionIndex()
-
-        try:
-            with open(self.sessions_file, "r") as f:
-                data = json.load(f)
-            return SessionIndex(**data)
-        except Exception as e:
-            raise ValueError(f"Failed to load sessions: {e}")
+        # Normal (non-mock) behavior. Use the same lock as FileBackend so all
+        # session-index callers coordinate across processes.
+        with session_index_lock(self.sessions_file):
+            return load_session_index(self.sessions_file)
 
     def save_sessions(self, index: SessionIndex) -> None:
         """Save session index to sessions.json with file locking.
@@ -780,9 +779,6 @@ class ConfigLoader:
             index: SessionIndex object to save
         """
         from devflow.utils import is_mock_mode
-        import os
-        import sys
-
         # Check if mock mode is enabled via environment variable
         if is_mock_mode():
             from devflow.mocks.persistence import MockDataStore
@@ -790,23 +786,25 @@ class ConfigLoader:
             store.save_session_index(index.model_dump())
             return
 
-        # Normal (non-mock) behavior with file locking
-        with open(self.sessions_file, "w") as f:
-            # Acquire exclusive lock on Unix/Linux/macOS
-            # Windows doesn't support fcntl, so we skip locking there
-            if sys.platform != "win32":
-                import fcntl
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        # Normal (non-mock) behavior with the shared lock and atomic replace.
+        with session_index_lock(self.sessions_file):
+            save_session_index(self.sessions_file, index)
 
-            try:
-                json.dump(index.model_dump(), f, indent=2, default=str)
-                f.flush()  # Explicitly flush to ensure data is written
-                os.fsync(f.fileno())  # Force OS to write to disk (prevents data loss on signal)
-            finally:
-                # Release lock (happens automatically on close, but explicit is better)
-                if sys.platform != "win32":
-                    import fcntl
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    def update_sessions(self, update: Callable[[SessionIndex], None]) -> SessionIndex:
+        """Apply a session-index update while holding its inter-process lock."""
+        from devflow.utils import is_mock_mode
+
+        if is_mock_mode():
+            index = self.load_sessions()
+            update(index)
+            self.save_sessions(index)
+            return index
+
+        with session_index_lock(self.sessions_file):
+            index = load_session_index(self.sessions_file)
+            update(index)
+            save_session_index(self.sessions_file, index)
+            return index
 
     def get_session_dir(self, session_name: str) -> Path:
         """Get the directory for a specific session.

@@ -148,6 +148,25 @@ def test_save_and_load_sessions(temp_daf_home):
     assert loaded_index.sessions["test-session"].goal == "Test goal"
 
 
+def test_update_sessions_persists_under_shared_index_transaction(temp_daf_home):
+    """ConfigLoader exposes a lock-protected session-index update operation."""
+    loader = ConfigLoader()
+
+    def add_session(index: SessionIndex) -> None:
+        index.add_session(
+            Session(
+                name="transaction-session",
+                goal="Transaction goal",
+                working_directory="transaction",
+            )
+        )
+
+    updated = loader.update_sessions(add_session)
+
+    assert "transaction-session" in updated.sessions
+    assert "transaction-session" in loader.load_sessions().sessions
+
+
 def test_load_sessions_invalid_json(temp_daf_home):
     """Test loading sessions with invalid JSON."""
     loader = ConfigLoader()
@@ -156,7 +175,7 @@ def test_load_sessions_invalid_json(temp_daf_home):
     with open(loader.sessions_file, "w") as f:
         f.write("{ invalid json }")
 
-    with pytest.raises(ValueError, match="Failed to load sessions"):
+    with pytest.raises(ValueError, match="daf maintenance rebuild-index"):
         loader.load_sessions()
 
 

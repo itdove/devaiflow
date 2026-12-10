@@ -6,12 +6,13 @@ import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from devflow.config.models import Session, SessionIndex
 
 from .base import StorageBackend
 from .filters import SessionFilters
+from .session_index import load_session_index, save_session_index, session_index_lock
 
 
 class FileBackend(StorageBackend):
@@ -32,6 +33,7 @@ class FileBackend(StorageBackend):
         self.sessions_file = sessions_file
 
         # Ensure directories exist
+        self.sessions_file.parent.mkdir(parents=True, exist_ok=True)
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
 
     def load_index(self) -> SessionIndex:
@@ -53,16 +55,10 @@ class FileBackend(StorageBackend):
                 return SessionIndex(**mock_data)
             return SessionIndex()
 
-        # Normal (non-mock) behavior
-        if not self.sessions_file.exists():
-            return SessionIndex()
-
-        try:
-            with open(self.sessions_file, "r") as f:
-                data = json.load(f)
-            return SessionIndex(**data)
-        except Exception as e:
-            raise ValueError(f"Failed to load sessions: {e}")
+        # Normal (non-mock) behavior. The lock also coordinates with
+        # ConfigLoader and protects readers from legacy non-atomic writers.
+        with session_index_lock(self.sessions_file):
+            return load_session_index(self.sessions_file)
 
     def save_index(self, index: SessionIndex) -> None:
         """Save session index to sessions.json with file locking.
@@ -84,23 +80,27 @@ class FileBackend(StorageBackend):
             store.save_session_index(index.model_dump())
             return
 
-        # Normal (non-mock) behavior with file locking
-        with open(self.sessions_file, "w") as f:
-            # Acquire exclusive lock on Unix/Linux/macOS
-            # Windows doesn't support fcntl, so we skip locking there
-            if sys.platform != "win32":
-                import fcntl
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        # Normal (non-mock) behavior with a separate lock and atomic replace.
+        # save_session_index performs flush() and fsync() on the temporary file
+        # before os.replace() makes the completed JSON visible.
+        with session_index_lock(self.sessions_file):
+            save_session_index(self.sessions_file, index)
 
-            try:
-                json.dump(index.model_dump(), f, indent=2, default=str)
-                f.flush()  # Explicitly flush to ensure data is written
-                os.fsync(f.fileno())  # Force OS to write to disk (prevents data loss on signal)
-            finally:
-                # Release lock (happens automatically on close, but explicit is better)
-                if sys.platform != "win32":
-                    import fcntl
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    def update_index(self, update: Callable[[SessionIndex], None]) -> SessionIndex:
+        """Apply an update while holding the index lock across the full transaction."""
+        from devflow.utils import is_mock_mode
+
+        if is_mock_mode():
+            index = self.load_index()
+            update(index)
+            self.save_index(index)
+            return index
+
+        with session_index_lock(self.sessions_file):
+            index = load_session_index(self.sessions_file)
+            update(index)
+            save_session_index(self.sessions_file, index)
+            return index
 
     def load_session_metadata(self, session_name: str) -> Optional[Dict]:
         """Load session metadata from session directory.

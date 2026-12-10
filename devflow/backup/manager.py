@@ -10,7 +10,8 @@ from typing import Any, Dict, List, Optional
 from devflow.agent.factory import resolve_agent_backend
 from devflow.archive.base import ArchiveManagerBase
 from devflow.config.loader import ConfigLoader
-from devflow.config.models import Session
+from devflow.config.models import Session, SessionIndex
+from devflow.storage.session_index import atomic_write_json, session_index_lock
 from devflow.utils.paths import get_cs_home
 
 
@@ -178,16 +179,17 @@ class BackupManager(ArchiveManagerBase):
             sessions_json = temp_dir / "sessions.json"
             if sessions_json.exists():
                 if merge:
-                    # Merge with existing sessions
-                    existing_sessions = self.config_loader.load_sessions()
                     with open(sessions_json, "r") as f:
                         backup_data = json.load(f)
 
                     backup_sessions_data = backup_data.get("sessions", {})
 
-                    for session_name, session_data in backup_sessions_data.items():
-                        # Skip if session already exists and merge is enabled
-                        if session_name not in existing_sessions.sessions:
+                    def merge_sessions(existing_sessions: SessionIndex) -> None:
+                        """Merge backup sessions into the lock-protected index."""
+                        for session_name, session_data in backup_sessions_data.items():
+                            # Skip if session already exists and merge is enabled.
+                            if session_name in existing_sessions.sessions:
+                                continue
                             # session_data can be dict (new format) or list (old format)
                             if isinstance(session_data, list):
                                 # Old format: take first session
@@ -197,10 +199,13 @@ class BackupManager(ArchiveManagerBase):
                                 session_dict = session_data
                             existing_sessions.sessions[session_name] = Session(**session_dict)
 
-                    self.config_loader.save_sessions(existing_sessions)
+                    self.config_loader.update_sessions(merge_sessions)
                 else:
                     # Replace all sessions
-                    shutil.copy2(sessions_json, self.config_loader.sessions_file)
+                    with open(sessions_json, "r") as backup_file:
+                        backup_data = json.load(backup_file)
+                    with session_index_lock(self.config_loader.sessions_file):
+                        atomic_write_json(self.config_loader.sessions_file, backup_data)
 
             # Restore session directories
             backup_sessions_dir = temp_dir / "sessions"

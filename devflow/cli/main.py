@@ -17,8 +17,20 @@ from devflow.cli.completion import (
     complete_working_directories,
     complete_workspace_names,
 )
+from devflow.exceptions import SessionIndexError
 
 console = Console()
+
+
+class DAFGroup(click.Group):
+    """Top-level command group with concise session-index recovery errors."""
+
+    def invoke(self, ctx: click.Context) -> Any:
+        """Convert index corruption into normal Click error output."""
+        try:
+            return super().invoke(ctx)
+        except SessionIndexError as error:
+            raise click.ClickException(str(error)) from error
 
 
 # Common decorator for --json flag that can be used across all commands
@@ -267,7 +279,10 @@ def _version_callback(ctx: click.Context, param: click.Parameter, value: bool) -
     ctx.exit(0)
 
 
-@click.group(context_settings={'ignore_unknown_options': True, 'allow_extra_args': True})
+@click.group(
+    cls=DAFGroup,
+    context_settings={'ignore_unknown_options': True, 'allow_extra_args': True},
+)
 @click.option('--version', is_flag=True, callback=_version_callback, expose_value=False, is_eager=True, help='Show version and exit')
 @click.option('--non-interactive', is_flag=True, help='Non-interactive mode: error if required parameters missing (no prompts)')
 @click.option('-e', '--experimental', is_flag=True, help='Enable experimental features (feature orchestration)')

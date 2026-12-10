@@ -29,3 +29,7 @@ class ToolNotFoundError(Exception):
             message += f"\nInstall from: {install_url}"
 
         super().__init__(message)
+
+
+class SessionIndexError(ValueError):
+    """Raised when the persisted session index cannot be loaded."""
