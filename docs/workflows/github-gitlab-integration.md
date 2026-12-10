@@ -272,6 +272,8 @@ Or in `config.json`:
 {
   "github": {
     "add_status_labels": false,  // Default: disabled
+    "start_status": "In progress",  // Native Issue Status on session start
+    "start_label": "status: in-progress",  // Compatibility label fallback
     "completion_label": "status: in-review"
   }
 }
@@ -284,6 +286,20 @@ GitHub native Issue Statuses (`Backlog`, `Todo`, `In progress`, `In review`,
 labels. DAF queries the repository's available planning statuses and the issue's
 current status dynamically, then updates the selected status by its API ID.
 Status IDs are never hard-coded.
+
+When `daf open` starts a linked session, DAF targets `config.github.start_status`
+(`In progress` by default). Matching is case-insensitive, and the native status
+is updated only when the repository exposes that status and the authenticated
+user can set it. In split configuration, set `github_start_status` in
+`organization.json` to use a project-specific name such as `Todo` or `Started`.
+Set the value to `null` or an empty string to disable the native start update.
+
+Native start-status discovery and mutation are advisory. Missing statuses,
+permission failures, unsupported repositories, and API errors warn and do not
+prevent the session from opening. If `add_status_labels` is enabled, DAF also
+preserves the compatibility label behavior; customize its name with
+`config.github.start_label` (or `github_start_label` in `organization.json`).
+Unrelated labels are preserved.
 
 Session completion presents a numbered status picker in interactive mode. It
 always includes `Skip (keep current status)`, the native `Open` and `Closed`
@@ -301,7 +317,7 @@ to select a status automatically. An empty automatic `to` value skips the
 update. The legacy backend-specific auto-close setting remains supported.
 
 **When enabled:**
-- Opening session → Adds `status: in-progress` label
+- Opening session → Applies the native start status and adds the configured compatibility label
 - Completing session → Adds `status: in-review` label
 
 **When disabled (default):**
@@ -483,6 +499,8 @@ confirms the issue is closed.
     "default_labels": ["backend", "devaiflow"],  // Labels for all created issues
     "auto_close_on_complete": false,  // Auto-close issues on session complete
     "add_status_labels": false,  // Add status labels (in-progress, in-review)
+    "start_status": "In progress",  // Native Issue Status on session start
+    "start_label": "status: in-progress",  // Compatibility label on session start
     "completion_label": "status: in-review",  // Label when completing
     "issue_templates": {
       "bug": "Bug template text...",
@@ -534,14 +552,15 @@ daf sync
 
 ## Transitions
 
-GitHub uses a simpler state model than JIRA:
+GitHub uses binary issue state plus optional native Issue Statuses and labels:
 
 ### On Session Start (`daf open`)
 
 1. If issue is closed → Reopen to "open"
-2. Add label: `status: in-progress` (if `add_status_labels: true`)
-3. Remove label: `status: blocked` (if present)
-4. Non-blocking (won't prevent session start)
+2. Update the configured native Issue Status (default: `In progress`) when available and writable
+3. Apply the configured compatibility label (default: `status: in-progress`) when `add_status_labels: true`
+4. Preserve unrelated labels
+5. Non-blocking (won't prevent session start)
 
 ### On Session Complete (`daf complete`)
 
@@ -649,8 +668,8 @@ Compared to JIRA, GitHub Issues has some limitations:
 2. **No Native Hierarchy** - No epic → story → subtask structure
    - Workaround: Use labels and issue references
 
-3. **Binary State** - Only open/closed (no custom workflows)
-   - Workaround: Use status labels (status: in-progress)
+3. **Native Status Availability** - Native Issue Statuses depend on repository configuration and permissions
+   - Workaround: Use the compatibility status-label fallback (`status: in-progress`)
 
 4. **No Custom Fields** - Only supports labels
    - Workaround: Convention-based label naming

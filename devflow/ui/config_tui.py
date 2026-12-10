@@ -2197,6 +2197,28 @@ class ConfigTUI(App):
             )
 
             yield ConfigInput(
+                "Native Start Status",
+                "github.start_status",
+                value=(
+                    self.config.github.start_status
+                    if self.config.github and self.config.github.start_status is not None
+                    else "In progress"
+                ),
+                help_text="Native GitHub Issue Status to apply when opening a session (blank disables it)",
+            )
+
+            yield ConfigInput(
+                "Start Status Label",
+                "github.start_label",
+                value=(
+                    self.config.github.start_label
+                    if self.config.github and self.config.github.start_label is not None
+                    else "status: in-progress"
+                ),
+                help_text="Compatibility label used when Add status labels is enabled (blank disables it)",
+            )
+
+            yield ConfigInput(
                 "Completion Label",
                 "github.completion_label",
                 value=self.config.github.completion_label if self.config.github else "status: in-review",
@@ -2217,7 +2239,7 @@ class ConfigTUI(App):
             yield Static(
                 "[dim]Compared to JIRA:\n"
                 "  • No custom fields - uses labels for metadata\n"
-                "  • Binary state (open/closed) + status labels\n"
+                "  • Binary state (open/closed) + native Issue Statuses + labels\n"
                 "  • Milestones instead of sprints\n"
                 "  • No native hierarchy - use labels for epic tracking\n"
                 "  • Repository auto-detected from git remote (upstream → origin priority)[/dim]",
@@ -3592,6 +3614,14 @@ class ConfigTUI(App):
 
                 # Add status labels
                 self.config.github.add_status_labels = self.query_one(key_to_id("checkbox", "github.add_status_labels"), Checkbox).value
+
+                # Native start status
+                start_status_val = self.query_one(key_to_id("input", "github.start_status"), Input).value.strip()
+                self.config.github.start_status = start_status_val or None
+
+                # Compatibility start label
+                start_label_val = self.query_one(key_to_id("input", "github.start_label"), Input).value.strip()
+                self.config.github.start_label = start_label_val or None
 
                 # Completion label
                 completion_label_val = self.query_one(key_to_id("input", "github.completion_label"), Input).value.strip()

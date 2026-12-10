@@ -236,6 +236,30 @@ def test_create_default_config(temp_daf_home):
     assert "on_complete" in loaded_config.jira.transitions
 
 
+def test_split_config_preserves_github_start_status_settings(temp_daf_home):
+    """GitHub start-status settings survive migration to split configuration."""
+    from devflow.config.models import GitHubConfig
+
+    loader = ConfigLoader()
+    config = loader.create_default_config()
+    config.github = GitHubConfig(
+        start_status="Started",
+        start_label="status: started",
+        add_status_labels=True,
+        completion_label="status: review",
+    )
+
+    loader.save_config(config)
+    loaded_config = loader.load_config()
+
+    assert loaded_config is not None
+    assert loaded_config.github is not None
+    assert loaded_config.github.start_status == "Started"
+    assert loaded_config.github.start_label == "status: started"
+    assert loaded_config.github.add_status_labels is True
+    assert loaded_config.github.completion_label == "status: review"
+
+
 def test_default_sync_filters_include_in_progress(temp_daf_home):
     """Test that default sync filters include 'In Progress' status."""
     loader = ConfigLoader()

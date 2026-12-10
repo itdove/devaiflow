@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Native GitHub start-status transitions** (#724)
+  - Reopens closed issues and applies the configured native Issue Status on `daf open`
+  - Defaults to `In progress` with case-insensitive discovery and permission checks
+  - Preserves optional compatibility status labels as a configurable fallback
 - **Interactive GitHub/GitLab completion status selection** (#707)
   - Offers numbered native-state, configured-label, and explicit skip choices during interactive `daf complete`
   - Includes native GitHub Issue Status options discovered from the repository API

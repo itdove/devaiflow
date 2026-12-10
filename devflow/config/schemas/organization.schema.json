@@ -114,6 +114,26 @@
       "description": "Auto-close GitHub issues when session completes",
       "default": false
     },
+    "github_start_status": {
+      "type": ["string", "null"],
+      "description": "Native GitHub Issue Status to apply when opening a session; null disables the native update",
+      "default": "In progress"
+    },
+    "github_start_label": {
+      "type": ["string", "null"],
+      "description": "Compatibility label to apply when starting a session",
+      "default": "status: in-progress"
+    },
+    "github_add_status_labels": {
+      "type": ["boolean", "null"],
+      "description": "Whether compatibility GitHub status labels are enabled",
+      "default": false
+    },
+    "github_completion_label": {
+      "type": ["string", "null"],
+      "description": "Compatibility label to apply when completing a session",
+      "default": "status: in-review"
+    },
     "github_default_labels": {
       "type": "array",
       "items": {"type": "string"},

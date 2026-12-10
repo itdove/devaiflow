@@ -1,12 +1,12 @@
 """GitHub issue state transitions for DevAIFlow sessions.
 
 This module handles GitHub issue state transitions when starting or completing work.
-Unlike JIRA's complex workflow states, GitHub has binary state (open/closed) with
-optional status labels for intermediate states.
+GitHub has binary issue state (open/closed), optional native Issue Statuses, and
+compatibility status labels for repositories that do not expose native statuses.
 """
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from rich import prompt as rich_prompt
 from rich.console import Console
@@ -21,6 +21,9 @@ from devflow.issue_tracker.exceptions import (
 )
 
 console = Console()
+
+_DEFAULT_START_STATUS = "In progress"
+_DEFAULT_START_LABEL = "status: in-progress"
 
 
 def _legacy_confirmation(issue_key: str) -> bool | None:
@@ -63,16 +66,115 @@ def _completion_transition(config: Config) -> Any:
     return transitions.get("on_complete") if isinstance(transitions, dict) else None
 
 
+def _github_setting(config: Config, name: str, default: Any) -> Any:
+    """Read a GitHub setting while tolerating legacy or mocked configs."""
+    github = getattr(config, "github", None)
+    if github is None:
+        return default
+    value = getattr(github, name, default)
+    return value if isinstance(value, (str, bool)) or value is None else default
+
+
+def _configured_start_status(config: Config) -> str | None:
+    """Return the configured native start status, or ``None`` when disabled."""
+    value = _github_setting(config, "start_status", _DEFAULT_START_STATUS)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return _DEFAULT_START_STATUS
+    normalized = value.strip()
+    return normalized or None
+
+
+def _configured_start_label(config: Config) -> str | None:
+    """Return the configured compatibility label, or ``None`` when disabled."""
+    value = _github_setting(config, "start_label", _DEFAULT_START_LABEL)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return _DEFAULT_START_LABEL
+    normalized = value.strip()
+    return normalized or None
+
+
+def _apply_native_start_status(
+    issue_key: str, target: str, client: GitHubClient
+) -> bool:
+    """Apply a native GitHub Issue Status when it is available and writable."""
+    try:
+        details = client.get_issue_statuses(issue_key)
+        if not isinstance(details, dict):
+            raise ValueError("status discovery returned an invalid response")
+
+        statuses = details.get("statuses")
+        if not isinstance(statuses, list):
+            raise ValueError("status discovery returned no status list")
+
+        candidate = next(
+            (
+                option
+                for option in statuses
+                if isinstance(option, dict)
+                and str(option.get("name", "")).casefold() == target.casefold()
+            ),
+            None,
+        )
+        if candidate is None:
+            available = ", ".join(
+                str(option.get("name", ""))
+                for option in statuses
+                if isinstance(option, dict) and option.get("name")
+            )
+            console.print(
+                f"[yellow]⚠[/yellow] GitHub Issue Status '{target}' is unavailable for "
+                f"{issue_key} (available: {available or 'none'}); "
+                "using label fallback if enabled"
+            )
+            return False
+
+        current = details.get("current")
+        if (
+            isinstance(current, dict)
+            and str(current.get("name", "")).casefold() == target.casefold()
+        ):
+            console.print(
+                f"[dim]GitHub Issue Status is already '{current.get('name')}'[/dim]"
+            )
+            return True
+
+        if details.get("viewer_can_set_status") is not True:
+            console.print(
+                "[yellow]⚠[/yellow] Current GitHub credentials cannot set Issue Status "
+                f"for {issue_key}; using label fallback if enabled"
+            )
+            return False
+
+        status_name = str(candidate.get("name") or target)
+        client.update_issue_status(issue_key, status_name)
+        console.print(
+            f"[green]✓[/green] Updated GitHub status to '{status_name}'"
+        )
+        return True
+    except Exception as exc:
+        console.print(
+            "[yellow]⚠[/yellow] Could not update GitHub Issue Status on session start: "
+            f"{exc}; using label fallback if enabled"
+        )
+        return False
+
+
 def transition_on_start(
     session: Session, config: Config, client: GitHubClient | None = None
 ) -> bool:
     """Transition GitHub issue when starting work on a session.
 
-    GitHub has binary state (open/closed), so we use labels for workflow status.
+    GitHub has binary issue state plus optional native Issue Statuses. Native
+    status is preferred, with the existing label workflow retained as an
+    explicit compatibility fallback.
     This function:
     1. Ensures issue is open
-    2. Adds 'status: in-progress' label (optional, based on config)
-    3. Removes 'status: blocked' label if present
+    2. Applies the configured native Issue Status when available
+    3. Applies the configured compatibility label when enabled
 
     Args:
         session: Session being started
@@ -92,12 +194,14 @@ def transition_on_start(
         return True
 
     # Create client if not provided
-    if not client:
+    if client is None:
         try:
-            client = GitHubClient()
+            client = cast(GitHubClient, GitHubClient())
         except Exception as e:
             console.print(f"[yellow]⚠[/yellow] Could not initialize GitHub client: {e}")
             return True  # Don't block session start
+
+    assert client is not None
 
     try:
         # Fetch current issue state
@@ -114,18 +218,31 @@ def transition_on_start(
 
         # Get current labels
         current_labels = issue.get("labels", [])
+        if not isinstance(current_labels, list):
+            current_labels = []
 
-        # Add 'status: in-progress' label only if configured
-        add_status_label = False
-        if config.github and hasattr(config.github, "add_status_labels"):
-            add_status_label = config.github.add_status_labels
+        configured_start_status = _configured_start_status(config)
+        if configured_start_status:
+            _apply_native_start_status(
+                session.issue_key, configured_start_status, client
+            )
+        else:
+            console.print(
+                "[dim]Native GitHub start status disabled by configuration[/dim]"
+            )
 
-        if add_status_label:
+        # Preserve the existing label-based workflow when explicitly enabled.
+        add_status_label = _github_setting(config, "add_status_labels", False) is True
+        start_label = _configured_start_label(config)
+
+        if add_status_label and start_label:
             # Build new label set
             new_labels = [
-                label for label in current_labels if not label.startswith("status:")
+                label
+                for label in current_labels
+                if not isinstance(label, str) or not label.startswith("status:")
             ]
-            new_labels.append("status: in-progress")
+            new_labels.append(start_label)
 
             # Update labels if changed
             if set(new_labels) != set(current_labels):
@@ -134,9 +251,14 @@ def transition_on_start(
                     console.print(f"[green]✓[/green] Updated status labels")
                 except Exception as e:
                     console.print(f"[yellow]⚠[/yellow] Could not update labels: {e}")
+        elif not add_status_label:
+            console.print(
+                "[dim]Status labels disabled (set "
+                "config.github.add_status_labels=true to enable)[/dim]"
+            )
         else:
             console.print(
-                f"[dim]Status labels disabled (set config.github.add_status_labels=true to enable)[/dim]"
+                "[dim]GitHub start status label disabled by configuration[/dim]"
             )
 
         return True
@@ -198,12 +320,14 @@ def transition_on_complete(
         return True
 
     # Create client if not provided
-    if not client:
+    if client is None:
         try:
-            client = GitHubClient()
+            client = cast(GitHubClient, GitHubClient())
         except Exception as e:
             console.print(f"[yellow]⚠[/yellow] Could not initialize GitHub client: {e}")
             return True  # Don't block completion
+
+    assert client is not None
 
     try:
         # Fetch current issue

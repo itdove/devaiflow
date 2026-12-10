@@ -1235,10 +1235,25 @@ class ConfigLoader:
         merged_labels = list(org.github_default_labels)  # Start with org labels
         merged_labels.extend(team.github_default_labels)  # Add team labels
 
+        # GitHub workflow settings are project policies. Keep the merged view
+        # compatible with the legacy config defaults when no override exists.
+        start_status = org.github_start_status
+        start_label = org.github_start_label
+        add_status_labels = org.github_add_status_labels
+        if add_status_labels is None:
+            add_status_labels = False
+        completion_label = org.github_completion_label
+        if completion_label is None:
+            completion_label = "status: in-review"
+
         return GitHubConfig(
             repository=org.github_repository,
             default_labels=merged_labels,
             auto_close_on_complete=org.github_auto_close_on_complete,
+            add_status_labels=add_status_labels,
+            start_status=start_status,
+            start_label=start_label,
+            completion_label=completion_label,
             issue_templates=merged_templates if merged_templates else None,
             issue_types=issue_types,
         )
@@ -1572,6 +1587,27 @@ class ConfigLoader:
             status_totals_field=None,  # Preserve existing if file exists
             hierarchical_config_source=None,  # Preserve existing if file exists
             agent_models=None,
+            github_start_status=(
+                config.github.start_status if config.github else "In progress"
+            ),
+            github_start_label=(
+                config.github.start_label if config.github else "status: in-progress"
+            ),
+            github_add_status_labels=(
+                config.github.add_status_labels if config.github else False
+            ),
+            github_completion_label=(
+                config.github.completion_label if config.github else "status: in-review"
+            ),
+            github_repository=config.github.repository if config.github else None,
+            github_auto_close_on_complete=(
+                config.github.auto_close_on_complete if config.github else False
+            ),
+            github_default_labels=(
+                list(config.github.default_labels) if config.github else []
+            ),
+            github_issue_templates=config.github.issue_templates if config.github else None,
+            github_issue_types=config.github.issue_types if config.github else None,
         )
 
         # If organization.json exists, preserve status fields and hierarchical_config_source

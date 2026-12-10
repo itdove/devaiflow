@@ -220,6 +220,30 @@
           "title": "Add Status Labels",
           "type": "boolean"
         },
+        "start_status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "In progress",
+          "title": "Start Status"
+        },
+        "start_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "status: in-progress",
+          "title": "Start Label"
+        },
         "completion_label": {
           "default": "status: in-review",
           "title": "Completion Label",
