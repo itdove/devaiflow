@@ -187,6 +187,7 @@ def test_interactive_launch_uses_full_tui_with_prompt_and_profile(
         "KILO_NO_DAEMON": "1",
     }
     assert captured == []
+    assert "pre-creation failed" not in caplog.text
     assert "does not support a launch-time reasoning variant" in caplog.text
 
 
@@ -326,8 +327,9 @@ def test_interactive_kilo_prompt_captures_and_titles_tui_created_session(
         return set() if len(session_queries) == 1 else {"ses_created"}
 
     agent.get_existing_sessions = Mock(side_effect=list_sessions)
-    agent.wait_for_exit = Mock()
-    update_title = Mock(return_value=True)
+    events = []
+    agent.wait_for_exit = Mock(side_effect=lambda *_args: events.append("wait"))
+    update_title = Mock(side_effect=lambda *_args: events.append("title") or True)
     agent.update_session_title = update_title
     launch_kwargs = {}
 
@@ -374,6 +376,7 @@ def test_interactive_kilo_prompt_captures_and_titles_tui_created_session(
         str(tmp_path),
         {"EXISTING": "yes", "KILO_NO_DAEMON": "1"},
     )
+    assert events == ["title", "wait"]
 
 
 def test_kilo_title_sync_retries_after_transient_update_failure(

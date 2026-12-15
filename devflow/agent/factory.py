@@ -873,6 +873,39 @@ def launch_and_capture(
             if "on_launch" not in launch_kwargs:
                 begin_launch()
             process = agent.launch_with_prompt(**launch_kwargs)
+            if isinstance(agent, KiloAgent) and not headless and launch_display_name:
+                # Kilo creates the full-TUI session while the UI is still open.
+                # Capture it now so the native title is corrected immediately;
+                # the post-exit capture below remains a safe fallback.
+                early_previous_id = getattr(
+                    active_conversation, "ai_agent_session_id", None
+                )
+                early_captured = capture_agent_session_id(
+                    agent,
+                    agent_backend,
+                    project_path,
+                    active_conversation,
+                    sessions_before,
+                    quiet=True,
+                )
+                early_native_id = getattr(
+                    active_conversation, "ai_agent_session_id", None
+                )
+                if (
+                    early_captured
+                    and isinstance(early_native_id, str)
+                    and early_native_id != early_previous_id
+                ):
+                    if on_session_id:
+                        on_session_id(early_native_id)
+                    sync_kilo_session_title(
+                        agent,
+                        early_native_id,
+                        launch_display_name,
+                        project_path,
+                        env,
+                        managed_path,
+                    )
             agent.wait_for_exit(process, headless)
         return_code = getattr(process, "returncode", None)
         if isinstance(return_code, int) and return_code != 0:

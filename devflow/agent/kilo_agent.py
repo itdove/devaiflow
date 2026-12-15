@@ -337,9 +337,9 @@ class KiloAgent(AgentInterface):
         if session_id:
             command.extend(["--session", session_id])
         elif display_name:
-            logger.warning(
-                "Kilo's full TUI has no CLI title fallback; session title "
-                "pre-creation failed"
+            logger.debug(
+                "Kilo full-TUI title will be synchronized after verified "
+                "project-scoped session capture"
             )
 
         if model_name:
@@ -448,9 +448,9 @@ class KiloAgent(AgentInterface):
             if headless:
                 command.extend(["--title", display_name])
             else:
-                logger.warning(
-                    "Kilo's full TUI has no CLI title fallback; session title "
-                    "pre-creation failed"
+                logger.debug(
+                    "Kilo full-TUI title will be synchronized after verified "
+                    "project-scoped session capture"
                 )
         if model_name:
             command.extend(["--model", model_name])
