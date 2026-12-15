@@ -645,6 +645,10 @@ def test_kilo_session_list_accepts_empty_stdout_and_scopes_directory(
         "json",
         "--all",
     ]
+    assert "KILO_NO_DAEMON" not in run.call_args.kwargs["env"]
+
+    agent.get_existing_sessions(str(project), strict=True, isolated_workspace=True)
+    assert run.call_args.kwargs["env"]["KILO_NO_DAEMON"] == "1"
 
     run.return_value = subprocess.CompletedProcess(["kilo"], 0, "", "")
     assert agent.get_existing_sessions(str(project), strict=True) == set()
