@@ -2060,6 +2060,41 @@ def open_session(
                             )
                         )
                 elif not cmd and 'process' in locals():
+                    if (
+                        _resume_needs_capture
+                        and isinstance(agent_client, KiloAgent)
+                        and not headless
+                        and oc_project_path
+                        and active_conv
+                    ):
+                        from devflow.agent.factory import (
+                            capture_agent_session_id as _cap_early,
+                        )
+
+                        early_previous_id = active_conv.ai_agent_session_id
+                        early_captured = _cap_early(
+                            agent_client,
+                            agent_backend,
+                            oc_project_path,
+                            active_conv,
+                            _resume_sessions_before,
+                            quiet=True,
+                        )
+                        early_native_id = active_conv.ai_agent_session_id
+                        if (
+                            early_captured
+                            and isinstance(early_native_id, str)
+                            and early_native_id != early_previous_id
+                        ):
+                            persist_native_session_id(early_native_id)
+                            sync_kilo_session_title(
+                                agent_client,
+                                early_native_id,
+                                session.name,
+                                oc_project_path,
+                                env,
+                                managed_path,
+                            )
                     agent_client.wait_for_exit(process, headless)
                     if isinstance(getattr(process, "returncode", None), int) and process.returncode != 0:
                         raise AgentLaunchError(
