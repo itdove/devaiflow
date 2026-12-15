@@ -345,7 +345,7 @@ synchronizes the title where the agent supports it.
 | Claude Code | `--name` on new-session launches and `daf open` resumes |
 | Pi | `--name` on new-session launches and resumes |
 | OpenCode | Version-compatible session create/update API; `run --title` for headless launches |
-| Kilo Code | Session create/update API; `kilo run --title` fallback for new sessions; one bounded retry for post-capture updates |
+| Kilo Code | Session create/update API; `kilo run --title` fallback for headless sessions; full-TUI launches apply the title after verified project-scoped capture with one bounded retry |
 
 Other adapters (including Ollama, Codex, Aider, Crush, Continue, Copilot,
 Cursor, and Windsurf) do not currently expose a stable title-setting mechanism

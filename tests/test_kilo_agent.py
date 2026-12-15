@@ -15,6 +15,7 @@ from devflow.agent.factory import (
     get_agent_metadata,
     is_self_id_backend,
     launch_and_capture,
+    sync_kilo_session_title,
 )
 from devflow.agent.kilo_agent import (
     KiloAgent,
@@ -425,6 +426,43 @@ def test_kilo_title_sync_retries_after_transient_update_failure(
         )
         for call in update_title.call_args_list
     )
+
+
+def test_sync_kilo_session_title_retries_without_changing_verified_identity(
+    agent, monkeypatch, tmp_path
+):
+    update_title = Mock(side_effect=[RuntimeError("server warming up"), True])
+    agent.update_session_title = update_title
+    monkeypatch.setattr("devflow.agent.factory.time.sleep", lambda _seconds: None)
+
+    assert sync_kilo_session_title(
+        agent,
+        "ses_verified",
+        "daf-session",
+        str(tmp_path),
+        {"EXISTING": "yes"},
+        str(tmp_path / "clone"),
+    )
+    assert update_title.call_count == 2
+    assert update_title.call_args_list[0].args == (
+        "ses_verified",
+        "daf-session",
+        str(tmp_path),
+        {"EXISTING": "yes", "KILO_NO_DAEMON": "1"},
+    )
+
+
+def test_sync_kilo_session_title_reports_failure_but_preserves_identity(
+    agent, monkeypatch, tmp_path, caplog
+):
+    agent.update_session_title = Mock(return_value=False)
+    monkeypatch.setattr("devflow.agent.factory.time.sleep", lambda _seconds: None)
+
+    assert not sync_kilo_session_title(
+        agent, "ses_verified", "daf-session", str(tmp_path)
+    )
+    assert agent.update_session_title.call_count == 2
+    assert "native session remains available" in caplog.text
 
 
 def test_kilo_title_sync_recovers_when_precreation_fails(agent, monkeypatch, tmp_path):
