@@ -503,6 +503,7 @@ def snapshot_agent_sessions(
     agent: AgentInterface,
     agent_backend: str,
     launch_dir: str,
+    isolated_workspace: bool = False,
 ) -> Set[str]:
     """Take a snapshot of existing agent sessions before launch.
 
@@ -527,7 +528,10 @@ def snapshot_agent_sessions(
             )
         if isinstance(agent, KiloAgent):
             return agent.get_existing_sessions(
-                launch_dir, timeout=KILO_CAPTURE_TIMEOUT, strict=True
+                launch_dir,
+                timeout=KILO_CAPTURE_TIMEOUT,
+                strict=True,
+                isolated_workspace=isolated_workspace,
             )
         return agent.get_existing_sessions(launch_dir)
     except (OpenCodeSessionQueryError, KiloSessionQueryError) as exc:
@@ -549,6 +553,7 @@ def capture_agent_session_id(
     sessions_before: Set[str],
     quiet: bool = False,
     timeout: Optional[float] = None,
+    isolated_workspace: bool = False,
 ) -> bool:
     """Capture the real session ID after agent launch.
 
@@ -617,7 +622,10 @@ def capture_agent_session_id(
                 )
             elif isinstance(agent, KiloAgent):
                 sessions_after = agent.get_existing_sessions(
-                    launch_dir, timeout=remaining, strict=True
+                    launch_dir,
+                    timeout=remaining,
+                    strict=True,
+                    isolated_workspace=isolated_workspace,
                 )
             else:
                 sessions_after = agent.get_existing_sessions(launch_dir)
@@ -780,14 +788,25 @@ def launch_and_capture(
     or child startup. OpenCode defers it past read-only adapter validation. A
     callback failure aborts launch.
     """
+    managed_path: str | None = getattr(active_conversation, "worktree_path", None) or getattr(
+        active_conversation, "temp_directory", None
+    )
+    if not isinstance(managed_path, str):
+        managed_path = None
     known_native_id = _is_valid_native_session_id(agent_backend, session_id)
     sessions_before = (
-        set() if known_native_id else snapshot_agent_sessions(agent, agent_backend, project_path)
+        set()
+        if known_native_id
+        else snapshot_agent_sessions(
+            agent,
+            agent_backend,
+            project_path,
+            isolated_workspace=bool(managed_path),
+        )
     )
     launch_failed = False
     launch_attempted = False
     temp_directory = None
-    managed_path: str | None = None
 
     def begin_launch() -> None:
         """Persist intent before the first potentially stateful adapter operation."""
@@ -847,11 +866,6 @@ def launch_and_capture(
             launch_kwargs["reasoning_effort"] = reasoning_effort
         if model_override:
             launch_kwargs["model_override"] = model_override
-        managed_path = getattr(active_conversation, "worktree_path", None) or getattr(
-            active_conversation, "temp_directory", None
-        )
-        if not isinstance(managed_path, str):
-            managed_path = None
         if managed_path and _resolve_alias(agent_backend) in {"opencode", "kilo"}:
             # These CLIs can attach to persistent shared services. Their adapters
             # must keep managed workspaces on a private process lifecycle.
@@ -887,6 +901,7 @@ def launch_and_capture(
                     active_conversation,
                     sessions_before,
                     quiet=True,
+                    isolated_workspace=bool(managed_path),
                 )
                 early_native_id = getattr(
                     active_conversation, "ai_agent_session_id", None
@@ -946,6 +961,7 @@ def launch_and_capture(
                 active_conversation,
                 sessions_before,
                 quiet=launch_failed,
+                isolated_workspace=bool(managed_path),
             )
             captured_native_id = getattr(
                 active_conversation, "ai_agent_session_id", None

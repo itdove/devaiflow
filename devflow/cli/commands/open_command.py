@@ -1981,7 +1981,10 @@ def open_session(
                         # Fallback: launch new session and capture ID
                         launch_phase = "launch"
                         _resume_sessions_before = snapshot_agent_sessions(
-                            agent_client, agent_backend, oc_project_path
+                            agent_client,
+                            agent_backend,
+                            oc_project_path,
+                            isolated_workspace=bool(managed_path),
                         )
                         _resume_needs_capture = True
                         launch_kwargs: Dict[str, Any] = {
@@ -2079,6 +2082,7 @@ def open_session(
                             active_conv,
                             _resume_sessions_before,
                             quiet=True,
+                            isolated_workspace=bool(managed_path),
                         )
                         early_native_id = active_conv.ai_agent_session_id
                         if (
@@ -2127,6 +2131,7 @@ def open_session(
                             active_conv,
                             _resume_sessions_before,
                             quiet=resume_launch_failed,
+                            isolated_workspace=bool(managed_path),
                         )
                         captured_native_id = active_conv.ai_agent_session_id
                         if (
