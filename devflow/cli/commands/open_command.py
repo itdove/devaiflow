@@ -47,6 +47,7 @@ from devflow.agent.factory import (
     KILO_CAPTURE_TIMEOUT,
     OPENCODE_CAPTURE_TIMEOUT,
     resolve_agent_backend,
+    sync_kilo_session_title,
 )
 from devflow.agent.opencode_agent import OpenCodeAgent, OpenCodeSessionQueryError
 from devflow.agent.kilo_agent import KiloAgent, KiloSessionQueryError
@@ -2083,7 +2084,8 @@ def open_session(
                 if _resume_needs_capture:
                     from devflow.agent.factory import capture_agent_session_id as _cap_resume
                     if oc_project_path and active_conv:
-                        _cap_resume(
+                        previous_native_id = active_conv.ai_agent_session_id
+                        captured = _cap_resume(
                             agent_client,
                             agent_backend,
                             oc_project_path,
@@ -2091,6 +2093,24 @@ def open_session(
                             _resume_sessions_before,
                             quiet=resume_launch_failed,
                         )
+                        captured_native_id = active_conv.ai_agent_session_id
+                        if (
+                            captured
+                            and isinstance(agent_client, KiloAgent)
+                            and isinstance(captured_native_id, str)
+                            and captured_native_id != previous_native_id
+                            and get_agent_metadata(agent_backend).get("features", {}).get(
+                                "session_title", False
+                            )
+                        ):
+                            sync_kilo_session_title(
+                                agent_client,
+                                captured_native_id,
+                                session.name,
+                                oc_project_path,
+                                env,
+                                managed_path,
+                            )
 
                 session_manager.index = session_manager.config_loader.load_sessions()
                 current_session = None

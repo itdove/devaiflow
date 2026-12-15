@@ -701,6 +701,49 @@ def capture_agent_session_id(
         return False
 
 
+def sync_kilo_session_title(
+    agent: KiloAgent,
+    session_id: str,
+    display_name: str,
+    project_path: str,
+    env: Optional[Dict[str, str]] = None,
+    managed_path: str | None = None,
+) -> bool:
+    """Apply a DAF title to a captured Kilo full-TUI session.
+
+    Full-TUI launches cannot receive a title flag.  Once a project-scoped native
+    ID is verified, retry the title API once for transient startup failures.
+    Failure leaves the verified native session available and never changes its
+    identity.
+    """
+    title_env = dict(env or {})
+    if managed_path:
+        title_env["KILO_NO_DAEMON"] = "1"
+    title_updated = False
+    for attempt in range(2):
+        try:
+            title_updated = agent.update_session_title(
+                session_id,
+                display_name,
+                project_path,
+                title_env,
+            )
+        except (OSError, RuntimeError, ValueError):
+            logging.getLogger(__name__).debug(
+                "Unable to synchronize the captured Kilo session title",
+                exc_info=True,
+            )
+        if title_updated:
+            return True
+        if attempt == 0:
+            time.sleep(0.1)
+    logging.getLogger(__name__).warning(
+        "Unable to synchronize the captured Kilo session title; "
+        "the native session remains available"
+    )
+    return False
+
+
 def launch_and_capture(
     agent: AgentInterface,
     agent_backend: str,
@@ -744,6 +787,7 @@ def launch_and_capture(
     launch_failed = False
     launch_attempted = False
     temp_directory = None
+    managed_path: str | None = None
 
     def begin_launch() -> None:
         """Persist intent before the first potentially stateful adapter operation."""
@@ -853,6 +897,8 @@ def launch_and_capture(
     finally:
         if launch_attempted and managed_path:
             try:
+                from devflow.utils.clone_cache import CloneCache
+
                 CloneCache(config).use(Path(managed_path))
             except (OSError, TemporaryDirectoryInUseError):
                 logging.getLogger(__name__).warning("Could not refresh clone cache activity")
@@ -883,32 +929,14 @@ def launch_and_capture(
                     # Kilo's full TUI auto-submits --prompt only from its home
                     # route. Starting with a pre-created --session bypasses
                     # that route, so title prompted sessions after capture.
-                    title_env = dict(env or {})
-                    if managed_path:
-                        title_env["KILO_NO_DAEMON"] = "1"
-                    title_updated = False
-                    for attempt in range(2):
-                        try:
-                            title_updated = agent.update_session_title(
-                                captured_native_id,
-                                display_name,
-                                project_path,
-                                title_env,
-                            )
-                        except (OSError, RuntimeError, ValueError):
-                            logging.getLogger(__name__).debug(
-                                "Unable to synchronize the captured Kilo session title",
-                                exc_info=True,
-                            )
-                        if title_updated:
-                            break
-                        if attempt == 0:
-                            time.sleep(0.1)
-                    if not title_updated:
-                        logging.getLogger(__name__).warning(
-                            "Unable to synchronize the captured Kilo session title; "
-                            "the native session remains available"
-                        )
+                    sync_kilo_session_title(
+                        agent,
+                        captured_native_id,
+                        display_name,
+                        project_path,
+                        env,
+                        managed_path,
+                    )
         if (
             not launch_failed
             and session
