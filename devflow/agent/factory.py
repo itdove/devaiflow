@@ -503,7 +503,6 @@ def snapshot_agent_sessions(
     agent: AgentInterface,
     agent_backend: str,
     launch_dir: str,
-    isolated_workspace: bool = False,
 ) -> Set[str]:
     """Take a snapshot of existing agent sessions before launch.
 
@@ -528,10 +527,7 @@ def snapshot_agent_sessions(
             )
         if isinstance(agent, KiloAgent):
             return agent.get_existing_sessions(
-                launch_dir,
-                timeout=KILO_CAPTURE_TIMEOUT,
-                strict=True,
-                isolated_workspace=isolated_workspace,
+                launch_dir, timeout=KILO_CAPTURE_TIMEOUT, strict=True
             )
         return agent.get_existing_sessions(launch_dir)
     except (OpenCodeSessionQueryError, KiloSessionQueryError) as exc:
@@ -553,7 +549,6 @@ def capture_agent_session_id(
     sessions_before: Set[str],
     quiet: bool = False,
     timeout: Optional[float] = None,
-    isolated_workspace: bool = False,
 ) -> bool:
     """Capture the real session ID after agent launch.
 
@@ -622,10 +617,7 @@ def capture_agent_session_id(
                 )
             elif isinstance(agent, KiloAgent):
                 sessions_after = agent.get_existing_sessions(
-                    launch_dir,
-                    timeout=remaining,
-                    strict=True,
-                    isolated_workspace=isolated_workspace,
+                    launch_dir, timeout=remaining, strict=True
                 )
             else:
                 sessions_after = agent.get_existing_sessions(launch_dir)
@@ -797,12 +789,7 @@ def launch_and_capture(
     sessions_before = (
         set()
         if known_native_id
-        else snapshot_agent_sessions(
-            agent,
-            agent_backend,
-            project_path,
-            isolated_workspace=bool(managed_path),
-        )
+        else snapshot_agent_sessions(agent, agent_backend, project_path)
     )
     launch_failed = False
     launch_attempted = False
@@ -887,40 +874,6 @@ def launch_and_capture(
             if "on_launch" not in launch_kwargs:
                 begin_launch()
             process = agent.launch_with_prompt(**launch_kwargs)
-            if isinstance(agent, KiloAgent) and not headless and launch_display_name:
-                # Kilo creates the full-TUI session while the UI is still open.
-                # Capture it now so the native title is corrected immediately;
-                # the post-exit capture below remains a safe fallback.
-                early_previous_id = getattr(
-                    active_conversation, "ai_agent_session_id", None
-                )
-                early_captured = capture_agent_session_id(
-                    agent,
-                    agent_backend,
-                    project_path,
-                    active_conversation,
-                    sessions_before,
-                    quiet=True,
-                    isolated_workspace=bool(managed_path),
-                )
-                early_native_id = getattr(
-                    active_conversation, "ai_agent_session_id", None
-                )
-                if (
-                    early_captured
-                    and isinstance(early_native_id, str)
-                    and early_native_id != early_previous_id
-                ):
-                    if on_session_id:
-                        on_session_id(early_native_id)
-                    sync_kilo_session_title(
-                        agent,
-                        early_native_id,
-                        launch_display_name,
-                        project_path,
-                        env,
-                        managed_path,
-                    )
             agent.wait_for_exit(process, headless)
         return_code = getattr(process, "returncode", None)
         if isinstance(return_code, int) and return_code != 0:
@@ -961,7 +914,6 @@ def launch_and_capture(
                 active_conversation,
                 sessions_before,
                 quiet=launch_failed,
-                isolated_workspace=bool(managed_path),
             )
             captured_native_id = getattr(
                 active_conversation, "ai_agent_session_id", None

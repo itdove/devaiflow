@@ -573,7 +573,6 @@ class KiloAgent(AgentInterface):
         *,
         timeout: float = 10,
         strict: bool = False,
-        isolated_workspace: bool = False,
     ) -> set[str]:
         """List session IDs whose Kilo directory metadata matches the project.
 
@@ -599,11 +598,12 @@ class KiloAgent(AgentInterface):
 
             result = subprocess.run(
                 ["kilo", "session", "list", "--format", "json", "--all"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=remaining,
                 cwd=project_path,
-                env=self._environment(None, isolated_workspace=isolated_workspace),
+                env=self._environment(None, isolated_workspace=True),
                 check=False,
             )
             if result.returncode != 0:
