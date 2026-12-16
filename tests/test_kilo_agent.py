@@ -321,13 +321,15 @@ def test_interactive_kilo_prompt_captures_and_titles_tui_created_session(
 ):
     process = Mock(returncode=0)
     session_queries = []
+    events = []
 
     def list_sessions(*args, **kwargs):
         session_queries.append((args, kwargs))
+        if len(session_queries) == 2:
+            events.append("capture")
         return set() if len(session_queries) == 1 else {"ses_created"}
 
     agent.get_existing_sessions = Mock(side_effect=list_sessions)
-    events = []
     agent.wait_for_exit = Mock(side_effect=lambda *_args: events.append("wait"))
     update_title = Mock(side_effect=lambda *_args: events.append("title") or True)
     agent.update_session_title = update_title
@@ -354,6 +356,10 @@ def test_interactive_kilo_prompt_captures_and_titles_tui_created_session(
     )
     persisted_ids = []
 
+    def persist_session_id(session_id):
+        events.append("persist")
+        persisted_ids.append(session_id)
+
     launch_and_capture(
         agent,
         "kilo",
@@ -363,7 +369,7 @@ def test_interactive_kilo_prompt_captures_and_titles_tui_created_session(
         session_id="pending-capture",
         env={"EXISTING": "yes"},
         display_name="daf-session",
-        on_session_id=persisted_ids.append,
+        on_session_id=persist_session_id,
     )
 
     assert launch_kwargs["initial_prompt"] == "initial prompt"
@@ -376,7 +382,7 @@ def test_interactive_kilo_prompt_captures_and_titles_tui_created_session(
         str(tmp_path),
         {"EXISTING": "yes", "KILO_NO_DAEMON": "1"},
     )
-    assert events == ["title", "wait"]
+    assert events == ["wait", "capture", "persist", "title"]
 
 
 def test_kilo_title_sync_retries_after_transient_update_failure(
@@ -645,9 +651,7 @@ def test_kilo_session_list_accepts_empty_stdout_and_scopes_directory(
         "json",
         "--all",
     ]
-    assert "KILO_NO_DAEMON" not in run.call_args.kwargs["env"]
-
-    agent.get_existing_sessions(str(project), strict=True, isolated_workspace=True)
+    assert run.call_args.kwargs["stdin"] == subprocess.DEVNULL
     assert run.call_args.kwargs["env"]["KILO_NO_DAEMON"] == "1"
 
     run.return_value = subprocess.CompletedProcess(["kilo"], 0, "", "")
